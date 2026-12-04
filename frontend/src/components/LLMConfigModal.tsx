@@ -22,6 +22,7 @@ import {
   getDefaultSystemPrompt,
   getDefaultSummaryPrompt,
   getDefaultParentSummaryPrompt,
+  getDefaultTableVisionPrompt,
   testLLMConnection,
   getLLMModels,
 } from '../api/client';
@@ -39,6 +40,14 @@ const PRESET_MODELS = [
   { id: 'llama3.1:8b', label: 'llama3.1:8b' },
 ];
 
+const VLM_PRESET_MODELS = [
+  { id: 'qwen3-vl:235b-cloud', label: 'qwen3-vl:235b-cloud (한글 표 추천/Cloud)' },
+  { id: 'qwen3.5:397b-cloud', label: 'qwen3.5:397b-cloud (복잡한 표/Cloud)' },
+  { id: 'gemma4:31b-cloud', label: 'gemma4:31b-cloud (균형/Cloud)' },
+  { id: 'qwen3-vl:8b', label: 'qwen3-vl:8b (로컬)' },
+  { id: 'glm-ocr', label: 'glm-ocr (로컬 OCR)' },
+];
+
 export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
   isOpen,
   onClose,
@@ -54,14 +63,25 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
     system_prompt: '',
     summary_prompt: '',
     parent_summary_prompt: '',
+    vlm_base_url: '',
+    vlm_model_name: '',
+    vlm_api_key: '',
+    vlm_temperature: 0.0,
+    vlm_max_tokens: 4096,
+    vlm_timeout: 120,
+    table_vision_prompt: '',
   });
 
-  const [promptTab, setPromptTab] = useState<'refine' | 'summary' | 'parent_summary'>('refine');
+  const [promptTab, setPromptTab] = useState<'refine' | 'summary' | 'parent_summary' | 'table_vision'>('refine');
   const [isLoading, setIsLoading] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
+  const [isTestingVlm, setIsTestingVlm] = useState(false);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
+  const [isFetchingVlmModels, setIsFetchingVlmModels] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchedVlmModels, setFetchedVlmModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<LLMTestResponse | null>(null);
+  const [vlmTestResult, setVlmTestResult] = useState<LLMTestResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -75,6 +95,7 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
     setIsLoading(true);
     setErrorMsg(null);
     setTestResult(null);
+    setVlmTestResult(null);
     try {
       const data = await getLLMConfig();
       setConfig(data);
@@ -115,6 +136,66 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch (err: any) {
       setErrorMsg(err.message || '기본 부모 요약 프롬프트를 불러오지 못했습니다.');
+    }
+  };
+
+  const handleRestoreDefaultTableVisionPrompt = async () => {
+    try {
+      const res = await getDefaultTableVisionPrompt();
+      setConfig((prev) => ({ ...prev, table_vision_prompt: res.default_prompt }));
+      setSuccessMsg('기본 권장 표 HTML(VLM) 시스템 프롬프트로 복원되었습니다.');
+      setTimeout(() => setSuccessMsg(null), 3000);
+    } catch (err: any) {
+      setErrorMsg(err.message || '기본 표 Vision 프롬프트를 불러오지 못했습니다.');
+    }
+  };
+
+  const handleFetchVlmModels = async () => {
+    setIsFetchingVlmModels(true);
+    setErrorMsg(null);
+    try {
+      const effBaseUrl = (config.vlm_base_url || '').trim() || config.base_url;
+      const effApiKey = (config.vlm_api_key || '').trim() || config.api_key;
+      const res = await getLLMModels(effBaseUrl, effApiKey);
+      if (res.models && res.models.length > 0) {
+        setFetchedVlmModels(res.models);
+        setSuccessMsg(`VLM 엔드포인트에서 ${res.models.length}개의 모델 목록을 탐색했습니다.`);
+        setTimeout(() => setSuccessMsg(null), 3000);
+      } else {
+        setErrorMsg('VLM 엔드포인트에서 검색된 모델이 없습니다. URL을 확인하세요.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err.message || 'VLM 모델 목록 탐색 실패');
+    } finally {
+      setIsFetchingVlmModels(false);
+    }
+  };
+
+  const handleTestVlmConnection = async () => {
+    setIsTestingVlm(true);
+    setVlmTestResult(null);
+    setErrorMsg(null);
+    const effBaseUrl = (config.vlm_base_url || '').trim() || config.base_url;
+    const effModelName = (config.vlm_model_name || '').trim() || config.model_name;
+    const effApiKey = (config.vlm_api_key || '').trim() || config.api_key;
+    try {
+      const res = await testLLMConnection({
+        base_url: effBaseUrl,
+        model_name: effModelName,
+        temperature: config.vlm_temperature ?? 0.0,
+        api_key: effApiKey,
+        timeout: config.vlm_timeout ?? 120,
+      });
+      setVlmTestResult(res);
+    } catch (err: any) {
+      setVlmTestResult({
+        success: false,
+        model: effModelName,
+        message: err.message || 'VLM 연결 실패',
+        error: err.message,
+      });
+    } finally {
+      setIsTestingVlm(false);
     }
   };
 
@@ -403,7 +484,194 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
             </p>
           </div>
 
-          {/* 5. System Prompt Editor (Tabs: Refine / Summary) */}
+          {/* 4-1. Vision LLM (VLM) Settings */}
+          <div className="p-4 rounded-xl border border-violet-200 bg-violet-50/40 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h4 className="text-xs font-bold text-violet-900 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-600" />
+                  <span>Vision LLM (VLM) 설정 — 표 재생성 · 이미지 분석 공용</span>
+                </h4>
+                <p className="text-[11px] text-violet-700/80 mt-0.5">
+                  텍스트 LLM과 별도 엔드포인트/모델(예: Ollama Cloud VLM)을 지정할 수 있습니다. 비워두면 위 기본 설정을 상속합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleTestVlmConnection}
+                disabled={isTestingVlm || isLoading}
+                className="px-2.5 py-1.5 text-[11px] font-semibold text-violet-700 bg-white hover:bg-violet-100 border border-violet-200 rounded-lg transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                {isTestingVlm ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                <span>{isTestingVlm ? 'VLM 테스트 중...' : 'VLM 연결 테스트'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 text-[11px]">VLM Base URL (선택)</label>
+                <input
+                  type="text"
+                  value={config.vlm_base_url || ''}
+                  onChange={(e) => setConfig({ ...config, vlm_base_url: e.target.value })}
+                  placeholder="비워두면 위 기본 Base URL 사용"
+                  className="w-full font-mono text-xs bg-white border border-violet-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 text-[11px]">VLM API Key (선택)</label>
+                <input
+                  type="password"
+                  value={config.vlm_api_key || ''}
+                  onChange={(e) => setConfig({ ...config, vlm_api_key: e.target.value })}
+                  placeholder="비워두면 위 기본 API Key 사용"
+                  className="w-full font-mono text-xs bg-white border border-violet-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="font-bold text-slate-700 text-[11px]">VLM 모델 이름 (선택)</label>
+                <button
+                  type="button"
+                  onClick={handleFetchVlmModels}
+                  disabled={isFetchingVlmModels}
+                  className="text-[11px] text-violet-700 hover:text-violet-900 font-semibold flex items-center gap-1 hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  {isFetchingVlmModels ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                  <span>VLM 서버 모델 목록 탐색</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                value={config.vlm_model_name || ''}
+                onChange={(e) => setConfig({ ...config, vlm_model_name: e.target.value })}
+                placeholder="비워두면 기본 모델 사용 (예: qwen3-vl:235b-cloud)"
+                className="w-full font-mono text-xs font-semibold bg-white border border-violet-200 rounded-lg px-3 py-1.5 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-violet-500"
+              />
+              {fetchedVlmModels.length > 0 && (
+                <div className="p-2 bg-white border border-violet-200 rounded-lg space-y-1">
+                  <span className="text-[10px] font-bold text-violet-900 block">탐색된 VLM 모델:</span>
+                  <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                    {fetchedVlmModels.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setConfig({ ...config, vlm_model_name: m })}
+                        className={`text-[11px] font-mono px-2 py-0.5 rounded border transition cursor-pointer ${
+                          config.vlm_model_name === m
+                            ? 'bg-violet-600 text-white border-violet-600 font-bold'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-violet-50'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                <span className="text-[11px] text-slate-500 font-medium">추천 VLM:</span>
+                {VLM_PRESET_MODELS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setConfig({ ...config, vlm_model_name: p.id })}
+                    className={`text-[11px] px-2 py-0.5 rounded-md transition cursor-pointer border ${
+                      config.vlm_model_name === p.id
+                        ? 'bg-violet-600 text-white border-violet-600 font-bold'
+                        : 'bg-white text-slate-600 border-violet-200 hover:bg-violet-100/60'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 text-[11px]">VLM 온도</label>
+                <input
+                  type="number"
+                  min="0.0"
+                  max="2.0"
+                  step="0.1"
+                  value={config.vlm_temperature ?? 0.0}
+                  onChange={(e) =>
+                    setConfig({ ...config, vlm_temperature: parseFloat(e.target.value) || 0.0 })
+                  }
+                  className="w-full text-xs font-mono bg-white border border-violet-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 text-[11px]">VLM 최대 토큰</label>
+                <input
+                  type="number"
+                  min="512"
+                  max="16384"
+                  step="512"
+                  value={config.vlm_max_tokens ?? 4096}
+                  onChange={(e) =>
+                    setConfig({ ...config, vlm_max_tokens: parseInt(e.target.value, 10) || 4096 })
+                  }
+                  className="w-full text-xs font-mono bg-white border border-violet-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 text-[11px]">VLM 타임아웃(초)</label>
+                <input
+                  type="number"
+                  min="15"
+                  max="600"
+                  step="15"
+                  value={config.vlm_timeout ?? 120}
+                  onChange={(e) =>
+                    setConfig({ ...config, vlm_timeout: parseInt(e.target.value, 10) || 120 })
+                  }
+                  className="w-full text-xs font-mono bg-white border border-violet-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+            </div>
+
+            {vlmTestResult && (
+              <div
+                className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 ${
+                  vlmTestResult.success
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                {vlmTestResult.success ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                )}
+                <div className="flex-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold">{vlmTestResult.success ? 'VLM 연결 성공' : 'VLM 연결 실패'}</span>
+                    {vlmTestResult.latency_ms !== undefined && (
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-emerald-200">
+                        {vlmTestResult.latency_ms} ms
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] mt-0.5">{vlmTestResult.message}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 5. System Prompt Editor (Tabs: Refine / Summary / Parent Summary / Table Vision) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
               <div className="flex items-center gap-1">
@@ -443,6 +711,18 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>부모 요약</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPromptTab('table_vision')}
+                  className={`text-xs font-bold px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                    promptTab === 'table_vision'
+                      ? 'bg-violet-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>표 HTML(VLM)</span>
+                </button>
               </div>
 
               {promptTab === 'refine' ? (
@@ -465,7 +745,7 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                   <RotateCcw className="w-3 h-3" />
                   <span>요약 기본값 복원</span>
                 </button>
-              ) : (
+              ) : promptTab === 'parent_summary' ? (
                 <button
                   type="button"
                   onClick={handleRestoreDefaultParentSummaryPrompt}
@@ -474,6 +754,16 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>부모 요약 기본값 복원</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRestoreDefaultTableVisionPrompt}
+                  className="text-[11px] text-violet-600 hover:text-violet-800 font-semibold flex items-center gap-1 cursor-pointer hover:underline"
+                  title="기본 권장 표 HTML(VLM) 프롬프트로 복원합니다"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>표 HTML 기본값 복원</span>
                 </button>
               )}
             </div>
@@ -504,7 +794,7 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                   동적 플레이스홀더: {'{target_sentences}'}, {'{target_chars}'} (토큰 크기에 비례하여 자동 치환됨)
                 </p>
               </div>
-            ) : (
+            ) : promptTab === 'parent_summary' ? (
               <div className="space-y-1.5">
                 <textarea
                   rows={8}
@@ -515,6 +805,19 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                 />
                 <p className="text-[11px] text-purple-600 font-medium">
                   부모 청크 특화 프롬프트. 동적 플레이스홀더: {'{target_sentences}'}, {'{target_chars}'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <textarea
+                  rows={8}
+                  value={config.table_vision_prompt || ''}
+                  onChange={(e) => setConfig({ ...config, table_vision_prompt: e.target.value })}
+                  className="w-full font-sans text-xs p-3 bg-slate-50 border border-violet-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-violet-500 leading-relaxed text-slate-800"
+                  placeholder="표 이미지를 순수 HTML <table>로 변환하는 VLM 시스템 프롬프트를 입력하세요..."
+                />
+                <p className="text-[11px] text-violet-600 font-medium">
+                  표 편집기의 Vision LLM 표 재생성 시 사용되는 시스템 프롬프트입니다. (rowspan/colspan 보존 및 순수 HTML 출력)
                 </p>
               </div>
             )}

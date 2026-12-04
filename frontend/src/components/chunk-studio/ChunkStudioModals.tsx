@@ -152,6 +152,7 @@ export interface ChunkStudioModalsProps {
   } | null;
   setTableEditorTarget: (target: any) => void;
   handleSaveTableEditor: (saved: any) => void;
+  activePdf?: string;
 
   tableDeleteConfirm: {
     chunk: ChildChunk;
@@ -241,6 +242,7 @@ export function ChunkStudioModals(props: ChunkStudioModalsProps) {
     tableEditorTarget,
     setTableEditorTarget,
     handleSaveTableEditor,
+    activePdf,
 
     tableDeleteConfirm,
     setTableDeleteConfirm,
@@ -468,6 +470,16 @@ export function ChunkStudioModals(props: ChunkStudioModalsProps) {
           caption={tableEditorTarget.caption}
           footnote={tableEditorTarget.footnote}
           tableIndex={tableEditorTarget.tableIndex}
+          docFilename={activePdf}
+          pageNumber={
+            tableEditorTarget.chunk.tables?.[tableEditorTarget.tableIndex]?.page_number ??
+            tableEditorTarget.chunk.page_number
+          }
+          pageEnd={
+            tableEditorTarget.chunk.tables?.[tableEditorTarget.tableIndex]?.page_end ??
+            tableEditorTarget.chunk.page_end ??
+            tableEditorTarget.chunk.page_number
+          }
           onSave={handleSaveTableEditor}
         />
       )}

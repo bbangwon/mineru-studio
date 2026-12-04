@@ -16,7 +16,15 @@ import {
   Columns,
   Rows,
   HelpCircle,
+  Sparkles,
+  Upload,
+  Undo2,
+  Loader2,
+  Image as ImageIcon,
+  AlertCircle,
 } from 'lucide-react';
+import { getTableImageCandidates, refineTableWithVision } from '../api/client';
+import type { TableImageCandidate } from '../types';
 import {
   type TableGrid,
   parseHtmlTableToGrid,
@@ -39,6 +47,9 @@ interface TableEditorModalProps {
   caption?: string;
   footnote?: string;
   tableIndex?: number;
+  docFilename?: string;
+  pageNumber?: number;
+  pageEnd?: number;
   onSave: (data: {
     grid: TableGrid;
     html: string;
@@ -56,6 +67,9 @@ export const TableEditorModal: React.FC<TableEditorModalProps> = ({
   caption: initialCaption,
   footnote: initialFootnote,
   tableIndex,
+  docFilename,
+  pageNumber,
+  pageEnd,
   onSave,
 }) => {
   const [grid, setGrid] = useState<TableGrid>(() => {
@@ -102,8 +116,132 @@ export const TableEditorModal: React.FC<TableEditorModalProps> = ({
   const [isLargeView, setIsLargeView] = useState<boolean>(false);
   const [isEditing, setIsEditing] = useState<boolean>(false);
 
+  // Vision LLM 표 재생성 상태
+  const [isVisionPanelOpen, setIsVisionPanelOpen] = useState<boolean>(false);
+  const [isLoadingCandidates, setIsLoadingCandidates] = useState<boolean>(false);
+  const [candidates, setCandidates] = useState<TableImageCandidate[]>([]);
+  const [selectedCandidatePath, setSelectedCandidatePath] = useState<string>('');
+  const [uploadedImageDataUrl, setUploadedImageDataUrl] = useState<string>('');
+  const [includeCurrentHtml, setIncludeCurrentHtml] = useState<boolean>(false);
+  const [isRefiningVision, setIsRefiningVision] = useState<boolean>(false);
+  const [visionError, setVisionError] = useState<string | null>(null);
+  const [visionSuccessMsg, setVisionSuccessMsg] = useState<string | null>(null);
+  const [previousGrid, setPreviousGrid] = useState<TableGrid | null>(null);
+
   const cellRefs = useRef<{ [key: string]: HTMLTableCellElement | null }>({});
   const textareaRefs = useRef<{ [key: string]: HTMLTextAreaElement | null }>({});
+  const visionFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadVisionCandidates = useCallback(async () => {
+    if (!docFilename || !pageNumber) {
+      setCandidates([]);
+      return;
+    }
+    setIsLoadingCandidates(true);
+    setVisionError(null);
+    try {
+      const res = await getTableImageCandidates({
+        filename: docFilename,
+        page_number: pageNumber,
+        page_end: pageEnd,
+        current_html: gridToHtmlTable(grid),
+      });
+      const list = res.candidates || [];
+      setCandidates(list);
+      const recommended = list.find((c) => c.is_recommended) || list[0];
+      if (recommended) {
+        setSelectedCandidatePath(recommended.image_path);
+      } else {
+        setSelectedCandidatePath('');
+      }
+    } catch (err: any) {
+      setVisionError(err.message || '표 이미지 후보를 불러오지 못했습니다.');
+    } finally {
+      setIsLoadingCandidates(false);
+    }
+  }, [docFilename, pageNumber, pageEnd, grid]);
+
+  useEffect(() => {
+    if (isVisionPanelOpen && docFilename && pageNumber && candidates.length === 0 && !uploadedImageDataUrl) {
+      loadVisionCandidates();
+    }
+  }, [isVisionPanelOpen, docFilename, pageNumber, candidates.length, uploadedImageDataUrl, loadVisionCandidates]);
+
+  const readImageFileAsDataUrl = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setUploadedImageDataUrl(reader.result);
+        setSelectedCandidatePath('');
+        setVisionError(null);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleVisionFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      readImageFileAsDataUrl(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleVisionPaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const file = items[i].getAsFile();
+        if (file) {
+          e.preventDefault();
+          readImageFileAsDataUrl(file);
+          break;
+        }
+      }
+    }
+  };
+
+  const handleRunVisionRefine = async () => {
+    if (!uploadedImageDataUrl && !selectedCandidatePath) {
+      setVisionError('재생성할 표 이미지를 선택하거나 붙여넣어 주세요.');
+      return;
+    }
+    setIsRefiningVision(true);
+    setVisionError(null);
+    setVisionSuccessMsg(null);
+    try {
+      const currentHtmlStr = gridToHtmlTable(grid);
+      const res = await refineTableWithVision({
+        image_path: uploadedImageDataUrl ? undefined : selectedCandidatePath,
+        image_base64: uploadedImageDataUrl || undefined,
+        current_html: includeCurrentHtml ? currentHtmlStr : undefined,
+        include_current_html: includeCurrentHtml,
+      });
+
+      const parsed = parseHtmlTableToGrid(res.html);
+      const snapshot: TableGrid = grid.map((row) => row.map((cell) => ({ ...cell })));
+      setPreviousGrid(snapshot);
+      setGrid(parsed.grid);
+      setSelectedCell({ r: 0, c: 0 });
+      setIsEditing(false);
+      setVisionSuccessMsg(
+        `Vision LLM(${res.model})으로 표 HTML을 재생성했습니다 (${res.elapsed_seconds}초). 내용 확인 후 저장해 주세요.`
+      );
+    } catch (err: any) {
+      setVisionError(err.message || 'Vision LLM 표 HTML 재생성에 실패했습니다.');
+    } finally {
+      setIsRefiningVision(false);
+    }
+  };
+
+  const handleUndoVisionGrid = () => {
+    if (!previousGrid) return;
+    setGrid(previousGrid);
+    setPreviousGrid(null);
+    setSelectedCell({ r: 0, c: 0 });
+    setVisionSuccessMsg('재생성 직전의 표 상태로 되돌렸습니다.');
+  };
 
   // 병합으로 숨겨진 셀인 경우 상위 원본(Anchor) 셀 위치 탐색
   const findCellAnchor = useCallback(
@@ -802,6 +940,21 @@ export const TableEditorModal: React.FC<TableEditorModalProps> = ({
               <span>엑셀/TSV 붙여넣기</span>
             </button>
 
+            {/* Vision LLM 표 재생성 토글 */}
+            <button
+              type="button"
+              onClick={() => setIsVisionPanelOpen(!isVisionPanelOpen)}
+              title="표 이미지를 Vision LLM으로 분석하여 HTML을 다시 추출합니다"
+              className={`px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer transition ${
+                isVisionPanelOpen
+                  ? 'bg-violet-600 text-white border-violet-600 shadow-2xs'
+                  : 'bg-violet-50 dark:bg-violet-950/60 hover:bg-violet-100 dark:hover:bg-violet-900/60 border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300'
+              }`}
+            >
+              <Sparkles className={`w-3 h-3 ${isVisionPanelOpen ? 'text-white' : 'text-violet-600 dark:text-violet-400'}`} />
+              <span>Vision LLM 표 재생성</span>
+            </button>
+
             {/* 보기 크기 확대 토글 */}
             <button
               type="button"
@@ -850,6 +1003,205 @@ export const TableEditorModal: React.FC<TableEditorModalProps> = ({
           <div className="px-6 py-1.5 bg-indigo-50 dark:bg-indigo-950 border-b border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs flex items-center gap-1.5 animate-in fade-in duration-100">
             <HelpCircle className="w-3.5 h-3.5 text-indigo-600" />
             <span>{alertMessage}</span>
+          </div>
+        )}
+
+        {/* Vision LLM 표 재생성 확장 패널 */}
+        {isVisionPanelOpen && (
+          <div
+            onPaste={handleVisionPaste}
+            tabIndex={-1}
+            className="px-6 py-3 bg-violet-50/60 dark:bg-violet-950/30 border-b border-violet-200 dark:border-violet-800/80 space-y-2.5 focus:outline-hidden animate-in slide-in-from-top-2 duration-150"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-violet-900 dark:text-violet-200">
+                <Sparkles className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                <span>Vision LLM 표 HTML 재생성</span>
+                {pageNumber && (
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300">
+                    p.{pageNumber}{pageEnd && pageEnd > pageNumber ? `~${pageEnd}` : ''}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {docFilename && pageNumber && (
+                  <button
+                    type="button"
+                    onClick={loadVisionCandidates}
+                    disabled={isLoadingCandidates || isRefiningVision}
+                    className="text-[11px] px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 hover:bg-violet-100/60 cursor-pointer disabled:opacity-50"
+                  >
+                    {isLoadingCandidates ? '이미지 탐색 중...' : '문서 표 이미지 다시 찾기'}
+                  </button>
+                )}
+                <input
+                  ref={visionFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleVisionFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => visionFileInputRef.current?.click()}
+                  disabled={isRefiningVision}
+                  className="text-[11px] px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-3 h-3" />
+                  <span>이미지 업로드</span>
+                </button>
+                {uploadedImageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUploadedImageDataUrl('');
+                      if (candidates.length > 0) {
+                        const rec = candidates.find((c) => c.is_recommended) || candidates[0];
+                        setSelectedCandidatePath(rec.image_path);
+                      }
+                    }}
+                    className="text-[11px] px-2 py-1 rounded-lg text-slate-500 hover:text-slate-700 cursor-pointer"
+                  >
+                    업로드 해제
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsVisionPanelOpen(false)}
+                  className="text-[11px] text-slate-400 hover:text-slate-600 px-1.5 cursor-pointer"
+                >
+                  닫기
+                </button>
+              </div>
+            </div>
+
+            {visionError && (
+              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{visionError}</span>
+              </div>
+            )}
+            {visionSuccessMsg && (
+              <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs flex items-center justify-between gap-2">
+                <span className="font-medium">{visionSuccessMsg}</span>
+                {previousGrid && (
+                  <button
+                    type="button"
+                    onClick={handleUndoVisionGrid}
+                    className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1 hover:bg-emerald-100/60 cursor-pointer shrink-0"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    <span>직전 표로 되돌리기</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+              {/* 선택된 표 이미지 미리보기 */}
+              <div className="md:col-span-7 flex flex-col gap-2">
+                {(() => {
+                  const selectedCand = candidates.find((c) => c.image_path === selectedCandidatePath);
+                  const previewSrc = uploadedImageDataUrl || selectedCand?.image_url || '';
+                  if (isLoadingCandidates) {
+                    return (
+                      <div className="h-28 rounded-xl border border-dashed border-violet-300 dark:border-violet-700 bg-white/70 dark:bg-slate-900/50 flex items-center justify-center text-xs text-violet-600 gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>해당 페이지 표 이미지를 찾는 중...</span>
+                      </div>
+                    );
+                  }
+                  if (previewSrc) {
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="rounded-xl border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-900 p-1.5 flex items-center justify-center max-h-40 overflow-auto">
+                          <a
+                            href={uploadedImageDataUrl ? undefined : previewSrc}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={uploadedImageDataUrl ? '붙여넣기/업로드된 표 이미지' : '클릭하여 새 탭에서 원본 크기로 보기'}
+                          >
+                            <img
+                              src={previewSrc}
+                              alt="대상 표 이미지"
+                              className="max-h-36 object-contain rounded"
+                            />
+                          </a>
+                        </div>
+                        {candidates.length > 1 && !uploadedImageDataUrl && (
+                          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                            <span className="text-[10px] font-semibold text-slate-500 shrink-0">페이지 내 표 후보:</span>
+                            {candidates.map((cand, idx) => (
+                              <button
+                                key={cand.image_path}
+                                type="button"
+                                onClick={() => setSelectedCandidatePath(cand.image_path)}
+                                className={`px-2 py-0.5 rounded text-[10px] font-mono border shrink-0 cursor-pointer transition ${
+                                  selectedCandidatePath === cand.image_path
+                                    ? 'bg-violet-600 text-white border-violet-600 font-bold'
+                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-violet-50'
+                                }`}
+                              >
+                                표 #{idx + 1}{cand.is_recommended ? ' (추천)' : ''}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="h-24 rounded-xl border border-dashed border-violet-300 dark:border-violet-700 bg-white/70 dark:bg-slate-900/50 flex flex-col items-center justify-center text-[11px] text-slate-500 gap-1 px-3 text-center">
+                      <ImageIcon className="w-4 h-4 text-violet-400" />
+                      <span>표 이미지를 찾지 못했습니다. 이 영역을 클릭한 뒤 <kbd className="px-1 py-0.5 bg-slate-200 dark:bg-slate-800 rounded text-[10px]">Ctrl+V</kbd>로 표 캡처를 붙여넣거나 이미지를 업로드하세요.</span>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* 실행 옵션 및 버튼 */}
+              <div className="md:col-span-5 flex flex-col gap-2 bg-white/80 dark:bg-slate-900/60 p-3 rounded-xl border border-violet-200/80 dark:border-violet-800/60">
+                <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeCurrentHtml}
+                    onChange={(e) => setIncludeCurrentHtml(e.target.checked)}
+                    className="rounded border-slate-300 text-violet-600 focus:ring-violet-500"
+                  />
+                  <span>기존 HTML 참고 (깨진 표는 끄는 것을 권장)</span>
+                </label>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  LLM 설정의 Vision LLM 모델로 표 이미지를 분석해 현재 그리드를 교체합니다. (이 패널에 <code>Ctrl+V</code> 이미지 붙여넣기 지원)
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {previousGrid && (
+                    <button
+                      type="button"
+                      onClick={handleUndoVisionGrid}
+                      disabled={isRefiningVision}
+                      className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" />
+                      <span>되돌리기</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRunVisionRefine}
+                    disabled={isRefiningVision || (!uploadedImageDataUrl && !selectedCandidatePath)}
+                    className="text-xs font-bold px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white flex items-center gap-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
+                  >
+                    {isRefiningVision ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isRefiningVision ? 'HTML 생성 중...' : 'HTML 재생성 실행'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 

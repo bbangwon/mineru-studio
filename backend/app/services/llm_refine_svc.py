@@ -1,25 +1,110 @@
+import base64
+import io
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+from PIL import Image
 
 from backend.app.services.chunker.text_normalizer import estimate_korean_tokens
-from backend.app.services.llm_config_svc import LLMConfig, get_llm_config
+from backend.app.services.llm_config_svc import (
+    BASE_DIR,
+    LLMConfig,
+    get_llm_config,
+    resolve_vlm_config,
+)
 
 logger = logging.getLogger(__name__)
+OUTPUT_DIR = BASE_DIR / "output"
 
 
 def _clean_markdown_fence(text: str) -> str:
     """모델이 규칙을 어기고 전체 출력을 마크다운 코드블록으로 감싼 경우 안전하게 제거합니다."""
     trimmed = text.strip()
-    # ```markdown ... ``` 또는 ```text ... ``` 또는 ``` ... ```
-    pattern = r"^```(?:markdown|text)?\s*\n([\s\S]*?)\n```$"
-    match = re.match(pattern, trimmed)
+    # ```markdown ... ``` 또는 ```html ... ``` 또는 ```text ... ``` 또는 ``` ... ```
+    pattern = r"^```(?:markdown|html|xml|text)?\s*\n([\s\S]*?)\n```$"
+    match = re.match(pattern, trimmed, flags=re.IGNORECASE)
     if match:
         return match.group(1).strip()
     return trimmed
+
+
+def _load_and_encode_image(
+    image_path: Optional[str] = None,
+    image_base64: Optional[str] = None,
+    max_side: int = 2048,
+) -> Tuple[str, str]:
+    """로컬 이미지 경로 또는 base64 문자열을 안전하게 로드·리사이즈하여 (base64_str, mime_type)으로 반환합니다."""
+    img: Optional[Image.Image] = None
+
+    if image_base64 and image_base64.strip():
+        raw_b64 = image_base64.strip()
+        if raw_b64.startswith("data:") and "," in raw_b64:
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            img_bytes = base64.b64decode(raw_b64, validate=True)
+            img = Image.open(io.BytesIO(img_bytes))
+            img.load()
+        except Exception as e:
+            raise ValueError(f"유효하지 않은 base64 이미지 데이터입니다: {e}") from e
+    elif image_path and image_path.strip():
+        rel = image_path.strip().lstrip("/")
+        if rel.startswith("output/"):
+            rel = rel[len("output/"):]
+        output_root = OUTPUT_DIR.resolve()
+        resolved = (output_root / rel).resolve()
+        if not resolved.is_relative_to(output_root):
+            raise ValueError("허용되지 않은 이미지 경로입니다.")
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"이미지 파일을 찾을 수 없습니다: {rel}")
+        img = Image.open(resolved)
+        img.load()
+    else:
+        raise ValueError("이미지 경로 또는 이미지 데이터가 필요합니다.")
+
+    # 투명 배경(RGBA/P/LA)을 흰 배경으로 합성 후 RGB 변환
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        img = bg
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+
+    # 긴 변 기준 비율 유지 리사이즈
+    w, h = img.size
+    if max(w, h) > max_side:
+        scale = max_side / float(max(w, h))
+        new_size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
+        img = img.resize(new_size, Image.Resampling.LANCZOS)
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=92)
+    encoded = base64.b64encode(buf.getvalue()).decode("utf-8")
+    return encoded, "image/jpeg"
+
+
+_DECORATIVE_ATTR_RE = re.compile(
+    r"""\s+(?:style|class|border|cellpadding|cellspacing|width|height|align|valign|bgcolor)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""",
+    flags=re.IGNORECASE,
+)
+
+
+def _extract_clean_html_table(raw_content: str) -> str:
+    """VLM 응답에서 <table>...</table> 블록만 추출하고 장식용 속성을 제거합니다."""
+    cleaned = _clean_markdown_fence(raw_content)
+    matches = re.findall(r"<table\b[\s\S]*?</table>", cleaned, flags=re.IGNORECASE)
+    if not matches:
+        raise RuntimeError("Vision LLM 응답에서 유효한 <table> HTML을 찾지 못했습니다.")
+
+    sanitized_tables = [
+        _DECORATIVE_ATTR_RE.sub("", tbl).strip()
+        for tbl in matches
+    ]
+    return "\n\n".join(sanitized_tables)
 
 
 DEFAULT_RAG_SYSTEM_PROMPT = """당신은 주어진 참고 문서를 바탕으로 질문에 정확하고 충실하게 답변하는 전문 AI 어시스턴트입니다.
@@ -261,6 +346,149 @@ class LLMRefineService:
                 )
 
             return raw_content
+
+    async def _post_vision_chat(
+        self,
+        cfg: LLMConfig,
+        system_prompt: str,
+        user_text: str,
+        image_b64: str,
+        mime_type: str = "image/jpeg",
+        max_tokens_override: Optional[int] = None,
+    ) -> str:
+        """Ollama 네이티브 /api/chat (images) 및 OpenAI 호환 멀티모달 API를 지원하는 공용 Vision 챗 호출 헬퍼"""
+        base_url = cfg.base_url.rstrip("/")
+        headers = self._build_headers(cfg.api_key)
+        gen_tokens = max_tokens_override or cfg.max_tokens
+
+        # 1. Ollama 네이티브 엔드포인트 우선 호출
+        if "11434" in base_url or "ollama" in base_url.lower():
+            ollama_url = re.sub(r"/v1/?$", "", base_url) + "/api/chat"
+            ollama_payload = {
+                "model": cfg.model_name,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_text, "images": [image_b64]},
+                ],
+                "stream": False,
+                "think": False,
+                "options": {
+                    "temperature": cfg.temperature,
+                    "num_predict": gen_tokens,
+                },
+            }
+            try:
+                async with httpx.AsyncClient(timeout=cfg.timeout) as client:
+                    res = await client.post(ollama_url, json=ollama_payload, headers=headers)
+                    if res.status_code == 200:
+                        data = res.json()
+                        raw = data.get("message", {}).get("content", "")
+                        if raw:
+                            return raw
+            except Exception as e:
+                logger.debug(f"Ollama 네이티브 Vision /api/chat 호출 실패, OpenAI 호환 엔드포인트로 폴백: {e}")
+
+        # 2. 표준 OpenAI 호환 멀티모달 엔드포인트 폴백 (/v1/chat/completions)
+        openai_url = f"{base_url}/chat/completions" if not base_url.endswith("/chat/completions") else base_url
+        payload = {
+            "model": cfg.model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_text},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime_type};base64,{image_b64}"},
+                        },
+                    ],
+                },
+            ],
+            "temperature": cfg.temperature,
+            "max_tokens": gen_tokens,
+        }
+
+        async with httpx.AsyncClient(timeout=cfg.timeout) as client:
+            res = await client.post(openai_url, json=payload, headers=headers)
+            if res.status_code != 200:
+                err_msg = res.text
+                try:
+                    err_data = res.json()
+                    if "error" in err_data:
+                        err_msg = str(err_data["error"])
+                except Exception:
+                    pass
+                raise RuntimeError(f"Vision LLM API 호출 실패 (HTTP {res.status_code}): {err_msg}")
+
+            data = res.json()
+            choices = data.get("choices", [])
+            if not choices or "message" not in choices[0]:
+                raise RuntimeError(f"Vision LLM 응답에 텍스트가 없습니다: {data}")
+
+            finish_reason = choices[0].get("finish_reason")
+            raw_content = choices[0]["message"].get("content", "")
+
+            if not raw_content and finish_reason == "length":
+                raise RuntimeError(
+                    "Vision LLM 추론 토큰(max_tokens) 한도 초과로 인해 결과가 생성되지 못했습니다. "
+                    "VLM max_tokens를 늘려 주세요."
+                )
+
+            return raw_content
+
+    async def refine_table_from_image(
+        self,
+        image_path: Optional[str] = None,
+        image_base64: Optional[str] = None,
+        current_html: Optional[str] = None,
+        include_current_html: bool = False,
+        custom_prompt: Optional[str] = None,
+        config: Optional[LLMConfig] = None,
+    ) -> Dict[str, Any]:
+        """표 이미지를 Vision LLM으로 분석하여 순수 HTML <table> 코드로 재생성합니다."""
+        base_cfg = config or get_llm_config()
+        vlm_cfg = resolve_vlm_config(base_cfg)
+
+        image_b64, mime_type = _load_and_encode_image(
+            image_path=image_path,
+            image_base64=image_base64,
+            max_side=2048,
+        )
+
+        system_prompt = (
+            custom_prompt.strip()
+            if (custom_prompt and custom_prompt.strip())
+            else base_cfg.table_vision_prompt
+        )
+
+        if include_current_html and current_html and current_html.strip():
+            user_text = (
+                "첨부된 표 이미지를 기준으로 정확한 HTML <table>을 생성해 주세요. "
+                "아래 기존 OCR HTML은 참고용이며 오류가 있을 수 있으므로 반드시 이미지를 우선하여 교정하세요.\n\n"
+                f"[참고용 기존 HTML]\n{current_html.strip()}"
+            )
+        else:
+            user_text = "첨부된 이미지의 표를 규칙에 맞게 순수 HTML <table> 태그로 변환해 주세요."
+
+        start_time = time.perf_counter()
+        raw_content = await self._post_vision_chat(
+            cfg=vlm_cfg,
+            system_prompt=system_prompt,
+            user_text=user_text,
+            image_b64=image_b64,
+            mime_type=mime_type,
+        )
+        elapsed_sec = time.perf_counter() - start_time
+
+        clean_html = _extract_clean_html_table(raw_content)
+
+        return {
+            "success": True,
+            "html": clean_html,
+            "model": vlm_cfg.model_name,
+            "elapsed_seconds": round(elapsed_sec, 2),
+        }
 
     async def refine_chunk_text(
         self,

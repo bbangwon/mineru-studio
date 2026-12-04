@@ -40,6 +40,16 @@ DEFAULT_PARENT_SUMMARY_PROMPT = """당신은 학술/기술 및 법률/비즈니�
 3. 마크다운 제목(#, **굵은글씨 제목**)이나 불필요한 번호 매기기를 지양하고 읽기 편한 줄글로 출력하십시오.
 4. 원문에 없는 사실을 지어내거나 왜곡하지 마십시오."""
 
+DEFAULT_TABLE_VISION_PROMPT = """당신은 한국어/영어 문서의 표 이미지를 분석하여 정확한 HTML <table> 구조로 복원하는 전문 OCR 파서입니다.
+첨부된 표 이미지를 정밀하게 판독하여 아래 규칙에 따라 순수 HTML <table> 코드만 출력하십시오.
+
+[변환 규칙]
+1. 가로·세로 병합된 셀은 반드시 정확한 colspan, rowspan 속성을 사용하여 표 구조를 원형 그대로 재현하십시오.
+2. 한글, 한자, 영문, 숫자, 기호, 단위를 오타·누락·추측 없이 이미지 원문 그대로 정확히 추출하십시오.
+3. 하나의 셀 내부에서 줄바꿈이 있는 경우 <br/> 태그로 표현하십시오.
+4. style, class, width, height, border 등 불필요한 장식 속성은 넣지 마십시오.
+5. 인사말, 부연 설명, 마크다운 코드블록(```html 등)을 절대 포함하지 말고 오직 <table>...</table> 순수 HTML만 출력하십시오."""
+
 
 class LLMConfig(BaseModel):
     base_url: str = Field(
@@ -80,6 +90,36 @@ class LLMConfig(BaseModel):
         default=None,
         description="부모 청크(Parent Chunk) 전용 요약 시스템 프롬프트 (미지정 시 summary_prompt 기반 작동)",
     )
+    vlm_base_url: Optional[str] = Field(
+        default="",
+        description="Vision LLM 전용 엔드포인트 (미지정 시 base_url 상속)",
+    )
+    vlm_model_name: Optional[str] = Field(
+        default="",
+        description="Vision LLM 모델 식별자 (예: qwen3-vl:235b-cloud, gemma4:31b-cloud)",
+    )
+    vlm_api_key: Optional[str] = Field(
+        default="",
+        description="Vision LLM 전용 API 키 (미지정 시 api_key 상속)",
+    )
+    vlm_temperature: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=2.0,
+        description="VLM 생성 온도 (기본 0.0)",
+    )
+    vlm_max_tokens: int = Field(
+        default=4096,
+        description="VLM 최대 생성 토큰 수 (대형 HTML 표 대응 기본 4096)",
+    )
+    vlm_timeout: int = Field(
+        default=120,
+        description="VLM API 호출 타임아웃(초)",
+    )
+    table_vision_prompt: str = Field(
+        default=DEFAULT_TABLE_VISION_PROMPT,
+        description="표 이미지 HTML 변환 전용 VLM 시스템 프롬프트",
+    )
 
 
 def get_default_system_prompt() -> str:
@@ -95,6 +135,29 @@ def get_default_summary_prompt() -> str:
 def get_default_parent_summary_prompt() -> str:
     """기본 권장 부모 청크 요약 시스템 프롬프트를 반환합니다."""
     return DEFAULT_PARENT_SUMMARY_PROMPT
+
+
+def get_default_table_vision_prompt() -> str:
+    """기본 권장 표 이미지 HTML 변환 VLM 시스템 프롬프트를 반환합니다."""
+    return DEFAULT_TABLE_VISION_PROMPT
+
+
+def resolve_vlm_config(config: Optional[LLMConfig] = None) -> LLMConfig:
+    """VLM 전용 설정을 우선 적용하고 미지정 필드는 기본 LLM 설정을 상속한 실효 설정을 반환합니다."""
+    cfg = config or get_llm_config()
+    eff_base_url = (cfg.vlm_base_url or "").strip() or cfg.base_url
+    eff_model_name = (cfg.vlm_model_name or "").strip() or cfg.model_name
+    eff_api_key = (cfg.vlm_api_key or "").strip() or (cfg.api_key or "")
+    return cfg.model_copy(
+        update={
+            "base_url": eff_base_url,
+            "model_name": eff_model_name,
+            "api_key": eff_api_key,
+            "temperature": cfg.vlm_temperature,
+            "max_tokens": cfg.vlm_max_tokens,
+            "timeout": cfg.vlm_timeout,
+        }
+    )
 
 
 def get_llm_config() -> LLMConfig:

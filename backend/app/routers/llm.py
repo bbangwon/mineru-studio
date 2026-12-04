@@ -1,14 +1,19 @@
+from difflib import SequenceMatcher
 import logging
-from typing import Optional
+import re
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from backend.app.common import OUTPUT_DIR, find_latest_content_list
 from backend.app.services.llm_config_svc import (
     LLMConfig,
     get_default_system_prompt,
     get_default_summary_prompt,
     get_default_parent_summary_prompt,
+    get_default_table_vision_prompt,
     get_llm_config,
     save_llm_config,
 )
@@ -36,6 +41,21 @@ class SummarizeChunkRequest(BaseModel):
     text: str
     custom_prompt: Optional[str] = None
     is_parent: Optional[bool] = False
+
+
+class TableImageCandidatesRequest(BaseModel):
+    filename: str
+    page_number: int
+    page_end: Optional[int] = None
+    current_html: Optional[str] = None
+
+
+class RefineTableVisionRequest(BaseModel):
+    image_path: Optional[str] = None
+    image_base64: Optional[str] = None
+    current_html: Optional[str] = None
+    include_current_html: bool = False
+    custom_prompt: Optional[str] = None
 
 
 @router.get("/config")
@@ -70,6 +90,12 @@ async def api_get_default_summary_prompt():
 async def api_get_default_parent_summary_prompt():
     """기본 부모 청크 요약 시스템 프롬프트 텍스트 조회"""
     return {"default_prompt": get_default_parent_summary_prompt()}
+
+
+@router.get("/config/default-table-vision-prompt")
+async def api_get_default_table_vision_prompt():
+    """기본 표 이미지 HTML 변환 VLM 시스템 프롬프트 조회"""
+    return {"default_prompt": get_default_table_vision_prompt()}
 
 
 @router.get("/models")
@@ -143,6 +169,134 @@ async def api_summarize_chunk(req: SummarizeChunkRequest):
         raise HTTPException(
             status_code=500,
             detail=f"청크 요약 중 오류가 발생했습니다: {str(e)}",
+        )
+
+
+def _strip_html_for_similarity(html_text: Optional[str]) -> str:
+    if not html_text:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", html_text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _extract_caption_str(caption_val: Any) -> str:
+    if isinstance(caption_val, str):
+        return caption_val.strip()
+    if isinstance(caption_val, list):
+        parts = []
+        for item in caption_val:
+            if isinstance(item, dict):
+                parts.append(str(item.get("content", "")).strip())
+            elif isinstance(item, str):
+                parts.append(item.strip())
+        return " ".join(p for p in parts if p)
+    return ""
+
+
+@router.post("/table-image-candidates")
+async def api_get_table_image_candidates(req: TableImageCandidatesRequest):
+    """청크 스키마 변경 없이 content_list_v2.json에서 해당 페이지의 표 이미지 후보를 온디맨드 조회합니다."""
+    if not req.filename or not req.filename.strip():
+        return {"success": True, "candidates": []}
+
+    found = find_latest_content_list(req.filename.strip())
+    if not found:
+        return {"success": True, "candidates": []}
+
+    content_list_path, data = found
+    if not isinstance(data, list) or not data:
+        return {"success": True, "candidates": []}
+
+    p_start = max(1, req.page_number)
+    p_end = max(p_start, req.page_end or p_start)
+    output_root = OUTPUT_DIR.resolve()
+    base_dir = content_list_path.parent
+    cur_plain = _strip_html_for_similarity(req.current_html)
+
+    raw_candidates: List[Dict[str, Any]] = []
+
+    def _collect_table_block(block: Dict[str, Any], page_num: int):
+        if not isinstance(block, dict) or block.get("type") != "table":
+            return
+        content = block.get("content")
+        if isinstance(content, dict):
+            img_rel = ((content.get("image_source") or {}).get("path") or "").strip()
+            block_html = content.get("html") or ""
+            caption_str = _extract_caption_str(content.get("table_caption"))
+        else:
+            img_rel = (block.get("img_path") or "").strip()
+            block_html = block.get("table_body") or block.get("html") or ""
+            caption_str = _extract_caption_str(block.get("table_caption"))
+
+        if not img_rel:
+            return
+        full_img = (base_dir / img_rel).resolve()
+        if not full_img.is_relative_to(output_root) or not full_img.is_file():
+            return
+
+        rel_from_output = full_img.relative_to(output_root).as_posix()
+        encoded_url = "/output/" + "/".join(quote(seg) for seg in rel_from_output.split("/"))
+
+        blk_plain = _strip_html_for_similarity(block_html)
+        if cur_plain and blk_plain:
+            sim = round(SequenceMatcher(None, cur_plain[:1500], blk_plain[:1500]).ratio(), 4)
+        else:
+            sim = 0.0
+
+        raw_candidates.append({
+            "image_path": rel_from_output,
+            "image_url": encoded_url,
+            "page_number": page_num,
+            "caption": caption_str or None,
+            "similarity_score": sim,
+            "is_recommended": False,
+        })
+
+    if isinstance(data[0], list):
+        # MinerU v2: 페이지별 리스트
+        for page_idx, page_blocks in enumerate(data):
+            page_num = page_idx + 1
+            if p_start <= page_num <= p_end and isinstance(page_blocks, list):
+                for blk in page_blocks:
+                    _collect_table_block(blk, page_num)
+    else:
+        # MinerU v1: flat 리스트
+        for blk in data:
+            if isinstance(blk, dict):
+                page_num = int(blk.get("page_idx", 0)) + 1
+                if p_start <= page_num <= p_end:
+                    _collect_table_block(blk, page_num)
+
+    if len(raw_candidates) == 1:
+        raw_candidates[0]["is_recommended"] = True
+    elif len(raw_candidates) > 1:
+        best_idx = max(range(len(raw_candidates)), key=lambda i: raw_candidates[i]["similarity_score"])
+        raw_candidates[best_idx]["is_recommended"] = True
+
+    return {"success": True, "candidates": raw_candidates}
+
+
+@router.post("/refine-table-vision")
+async def api_refine_table_vision(req: RefineTableVisionRequest):
+    """표 이미지를 Vision LLM으로 분석하여 순수 HTML <table> 코드로 재생성합니다."""
+    if not (req.image_path and req.image_path.strip()) and not (req.image_base64 and req.image_base64.strip()):
+        raise HTTPException(status_code=400, detail="표 이미지 경로 또는 이미지 데이터가 필요합니다.")
+
+    try:
+        result = await llm_refine_svc.refine_table_from_image(
+            image_path=req.image_path,
+            image_base64=req.image_base64,
+            current_html=req.current_html,
+            include_current_html=req.include_current_html,
+            custom_prompt=req.custom_prompt,
+        )
+        return result
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Vision LLM 표 HTML 재생성 중 오류가 발생했습니다: {str(e)}",
         )
 
 

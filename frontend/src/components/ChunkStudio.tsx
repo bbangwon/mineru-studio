@@ -2273,6 +2273,7 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
         tableEditorTarget={tableEditorTarget}
         setTableEditorTarget={setTableEditorTarget}
         handleSaveTableEditor={handleSaveTableEditor}
+        activePdf={activePdf || docTitleProp}
         tableDeleteConfirm={tableDeleteConfirm}
         setTableDeleteConfirm={setTableDeleteConfirm}
         handleConfirmDeleteTable={handleConfirmDeleteTable}

@@ -402,6 +402,12 @@ export async function getDefaultParentSummaryPrompt(): Promise<{ default_prompt:
   return res.json();
 }
 
+export async function getDefaultTableVisionPrompt(): Promise<{ default_prompt: string }> {
+  const res = await fetch('/api/llm/config/default-table-vision-prompt');
+  if (!res.ok) throw new Error('기본 표 Vision 프롬프트를 불러오지 못했습니다.');
+  return res.json();
+}
+
 export async function getLLMModels(
   baseUrl?: string,
   apiKey?: string
@@ -463,6 +469,43 @@ export async function summarizeChunkText(
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || '청크 요약 생성 실패');
+  }
+  return res.json();
+}
+
+export async function getTableImageCandidates(params: {
+  filename: string;
+  page_number: number;
+  page_end?: number;
+  current_html?: string;
+}): Promise<import('../types').TableImageCandidatesResponse> {
+  const res = await fetch('/api/llm/table-image-candidates', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || '표 이미지 후보 조회 실패');
+  }
+  return res.json();
+}
+
+export async function refineTableWithVision(params: {
+  image_path?: string;
+  image_base64?: string;
+  current_html?: string;
+  include_current_html?: boolean;
+  custom_prompt?: string;
+}): Promise<import('../types').RefineTableVisionResponse> {
+  const res = await fetch('/api/llm/refine-table-vision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Vision LLM 표 HTML 재생성 실패');
   }
   return res.json();
 }

@@ -354,6 +354,34 @@ export interface LLMConfig {
   system_prompt: string;
   summary_prompt?: string;
   parent_summary_prompt?: string;
+  vlm_base_url?: string;
+  vlm_model_name?: string;
+  vlm_api_key?: string;
+  vlm_temperature?: number;
+  vlm_max_tokens?: number;
+  vlm_timeout?: number;
+  table_vision_prompt?: string;
+}
+
+export interface TableImageCandidate {
+  image_path: string;
+  image_url: string;
+  page_number: number;
+  caption?: string | null;
+  similarity_score: number;
+  is_recommended: boolean;
+}
+
+export interface TableImageCandidatesResponse {
+  success: boolean;
+  candidates: TableImageCandidate[];
+}
+
+export interface RefineTableVisionResponse {
+  success: boolean;
+  html: string;
+  model: string;
+  elapsed_seconds: number;
 }
 
 export interface LLMTestResponse {

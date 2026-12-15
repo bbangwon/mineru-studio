@@ -6,6 +6,7 @@ from backend.app.services.chunker.constants import (
     RE_KOREAN_SENTENCE_END,
     RE_LEGAL_SPLIT,
 )
+from backend.app.services.chunker.tokenizer_svc import count_tokens
 
 
 def normalize_text_for_embedding(text: str) -> str:
@@ -129,14 +130,10 @@ def normalize_parent_text(text: str, preserve_newlines: bool = False) -> str:
 
 def estimate_korean_tokens(text: str) -> int:
     """
-    한국어 서브워드/BPE 특성을 반영한 표준 토큰 추정 공식:
-    token_estimate = max(floor(len(text) / 2.0), floor(len(text.split()) * 2.2))
+    번들된 BGE-m3-ko 토크나이저를 사용해 실제 토큰 수를 계산합니다.
+    (토크나이저 로드 실패 시 언어별 가중치 휴리스틱으로 폴백)
     """
-    if not text:
-        return 0
-    char_tokens = int(len(text) / 2.0)
-    word_tokens = int(len(text.split()) * 2.2)
-    return max(char_tokens, word_tokens)
+    return count_tokens(text)
 
 
 def _force_split_large_sentence(sentence: str, max_tokens: int = 512) -> List[str]:

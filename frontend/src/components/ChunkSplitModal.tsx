@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { ChildChunk } from '../types';
 import { estimateKoreanTokens } from '../utils/idUtils';
+import { useTokenCounts } from '../hooks/useTokenCount';
 import { CopyableBadge } from './CopyableBadge';
 import {
   hasMarkdownTable,
@@ -169,11 +170,11 @@ export const ChunkSplitModal: React.FC<ChunkSplitModalProps> = ({
   const p1Asset = useMemo(() => (chunk ? deriveChunkTypeAndTables(part1, chunk) : { chunk_type: 'paragraph', tables: [] }), [part1, chunk]);
   const p2Asset = useMemo(() => (chunk ? deriveChunkTypeAndTables(part2, chunk) : { chunk_type: 'paragraph', tables: [] }), [part2, chunk]);
 
+  const [part1Words, part2Words] = useTokenCounts([part1, part2]);
+
   if (!chunk) return null;
 
   const originalWords = chunk.token_estimate || countWords(chunk.text);
-  const part1Words = countWords(part1);
-  const part2Words = countWords(part2);
 
   const isPart1Valid = part1.trim().length > 0;
   const isPart2Valid = part2.trim().length > 0;

@@ -3,16 +3,22 @@ import { syncChunkPageMetadata } from './pageUtils';
 import { getChunkKind } from './chunkKindUtils';
 
 /**
- * 한국어 서브워드/BPE 특성을 반영한 표준 토큰 추정 공식:
- * token_estimate = max(floor(len(text) / 2.0), floor(len(text.split()) * 2.2))
+ * 언어별 가중치를 반영한 로컬 폴백 토큰 추정 함수:
+ * - 한글/CJK 문자: 약 0.5 토큰/글자 (2자당 1토큰)
+ * - 영문/ASCII 등 기타 문자: 약 0.25 토큰/글자 (4자당 1토큰)
+ * (실제 계산은 백엔드 /api/etl/tokenize의 BGE-m3-ko 토크나이저를 사용하며,
+ *  디바운스 대기 중이나 오프라인 시 폴백으로 사용됩니다.)
  */
 export function estimateKoreanTokens(text: string): number {
   if (!text) return 0;
   const trimmed = text.trim();
   if (!trimmed) return 0;
-  const charTokens = Math.floor(trimmed.length / 2.0);
-  const wordTokens = Math.floor(trimmed.split(/\s+/).length * 2.2);
-  return Math.max(charTokens, wordTokens);
+  const cjkMatches = trimmed.match(/[\uAC00-\uD7A3\u3131-\u318E\u4E00-\u9FFF]/g);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const nonWsCount = trimmed.replace(/\s+/g, '').length;
+  const otherCount = Math.max(0, nonWsCount - cjkCount);
+  const estimated = cjkCount * 0.5 + otherCount * 0.25;
+  return Math.max(1, Math.round(estimated));
 }
 
 /**

@@ -6,11 +6,20 @@ from backend.app.services.hierarchical_chunker import HierarchicalChunker, _HTML
 class TestHierarchicalChunker(unittest.TestCase):
 
     def test_estimate_korean_tokens(self):
+        from backend.app.services.chunker.tokenizer_svc import count_tokens
+
         text = "제1항 이 규칙은 회사의 모든 정규직 및 계약직 근로자에게 적용한다."
         tokens = HierarchicalChunker.estimate_korean_tokens(text)
-        # len(text) == 42 -> 21, len(split) == 9 -> 9 * 2.2 = 19 -> max is 21
-        self.assertEqual(tokens, max(int(len(text) / 2.0), int(len(text.split()) * 2.2)))
+        self.assertEqual(tokens, count_tokens(text))
+        self.assertGreater(tokens, 0)
+
+        eng = "The quick brown fox jumps over the lazy dog."
+        eng_tokens = HierarchicalChunker.estimate_korean_tokens(eng)
+        self.assertGreaterEqual(eng_tokens, 8)
+        self.assertLessEqual(eng_tokens, 16)
+
         self.assertEqual(HierarchicalChunker.estimate_korean_tokens(""), 0)
+        self.assertEqual(HierarchicalChunker.estimate_korean_tokens("   "), 0)
 
     def test_split_text_into_units_legal(self):
         legal_text = (
@@ -885,7 +894,7 @@ class TestHierarchicalChunker(unittest.TestCase):
     def test_general_chunking_heading_parent_split(self):
         """일반 문서에서 H3 소제목 변경 시 누적 토큰(1600) 충족 시 Parent 청크가 분할되는지 검증"""
         chunker = HierarchicalChunker(doc_id="test_heading_split")
-        long_bg = "본 연구의 배경입니다. 중요한 연구 과제로서 다양한 산업적 배경을 심층적으로 분석합니다. " * 70
+        long_bg = "본 연구의 배경입니다. 중요한 연구 과제로서 다양한 산업적 배경을 심층적으로 분석합니다. " * 80
         sample_content_list = [
             {
                 "type": "title",
@@ -990,7 +999,7 @@ class TestHierarchicalChunker(unittest.TestCase):
     def test_general_chunking_heading_continuation_and_jsonl(self):
         """소제목 하위 본문이 512 토큰 초과 시 후속 청크에 '(계속)'이 주입되는지 및 JSONL 정합성 검증"""
         chunker = HierarchicalChunker(doc_id="test_heading_cont", preserve_newlines=True)
-        long_text = "이 문장은 연구 배경에 대한 상세 설명입니다. " * 35
+        long_text = "이 문장은 연구 배경에 대한 상세 설명입니다. " * 60
         sample_content_list = [
             {
                 "type": "title",

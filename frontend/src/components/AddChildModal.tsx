@@ -22,7 +22,8 @@ import {
 import type { ParentChunk, ChildChunk, AddChildData, EmbeddedTableItem } from '../types';
 import { CopyableBadge } from './CopyableBadge';
 import { TableEditorModal } from './TableEditorModal';
-import { estimateKoreanTokens, repairSoftWraps, formatDisplayChunkId } from '../utils/idUtils';
+import { repairSoftWraps, formatDisplayChunkId } from '../utils/idUtils';
+import { useTokenCount } from '../hooks/useTokenCount';
 import {
   parseTsvToGrid,
   gridToHtmlTable,
@@ -121,8 +122,8 @@ export const AddChildModal: React.FC<AddChildModalProps> = ({
     }
   }, [isOpen, parentChunk, initialInsertAfterChunkId, parentChildren]);
 
-  // 실시간 예상 토큰 수 계산
-  const tokenEstimate = useMemo(() => estimateKoreanTokens(text), [text]);
+  // 실시간 예상 토큰 수 계산 (BGE-m3-ko 토크나이저 연동)
+  const tokenEstimate = useTokenCount(text);
 
   // 실시간 청크 유형 동적 계산 (Unified Composite Model 기반)
   const computedKind = useMemo(() => {

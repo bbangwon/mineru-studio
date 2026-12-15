@@ -21,6 +21,7 @@ from backend.app.common import (
     normalize_text,
 )
 from backend.app.routers.pdf import clean_document_artifacts
+from backend.app.services.chunker.tokenizer_svc import count_tokens_batch, get_tokenizer_info
 from backend.app.services.hierarchical_chunker import HierarchicalChunker
 from backend.app.services.job_manager import job_manager
 from backend.app.services.mineru_svc import MineruService, find_all_parts_statuses, normalize_mineru_tier
@@ -68,6 +69,22 @@ class ResetRequest(BaseModel):
 
 class MergedExportRequest(BaseModel):
     filenames: List[str]
+
+
+class TokenizeRequest(BaseModel):
+    texts: List[str]
+
+
+@router.post("/tokenize")
+async def tokenize_texts(req: TokenizeRequest):
+    """번들된 BGE-m3-ko 토크나이저로 텍스트 목록의 정확한 토큰 수를 일괄 계산"""
+    tokens = count_tokens_batch(req.texts)
+    info = get_tokenizer_info()
+    return {
+        "tokens": tokens,
+        "model": info["model"],
+        "source": info["source"],
+    }
 
 
 @router.delete("/parts")
@@ -227,6 +244,24 @@ async def save_etl_result(req: Dict[str, Any]):
     save_path = target_content_list_path.parent / "rag_chunks_edited.json"
     try:
         HierarchicalChunker.heal_composite_chunks(etl_data.get("child_chunks", []))
+
+        child_chunks = etl_data.get("child_chunks") or []
+        if child_chunks:
+            child_counts = count_tokens_batch([c.get("text", "") for c in child_chunks])
+            for c, cnt in zip(child_chunks, child_counts):
+                c["token_estimate"] = cnt
+
+        parent_chunks = etl_data.get("parent_chunks") or []
+        if parent_chunks:
+            parent_counts = count_tokens_batch([p.get("text", "") for p in parent_chunks])
+            for p, cnt in zip(parent_chunks, parent_counts):
+                p["token_estimate"] = cnt
+
+        if isinstance(etl_data.get("stats"), dict):
+            etl_data["stats"]["total_words"] = sum(
+                c.get("token_estimate", 0) for c in child_chunks
+            )
+
         with open(save_path, "w", encoding="utf-8") as f:
             json.dump(etl_data, f, ensure_ascii=False, indent=2)
         _doc_stats_cache.pop(str(save_path), None)

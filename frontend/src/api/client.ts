@@ -101,6 +101,29 @@ export async function getEtlSample(strategy: string = 'general', filename?: stri
   return res.json();
 }
 
+export interface TokenizeResponse {
+  tokens: number[];
+  model: string;
+  source: string;
+}
+
+export async function countTokensBatch(
+  texts: string[],
+  signal?: AbortSignal
+): Promise<TokenizeResponse> {
+  const res = await fetch('/api/etl/tokenize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ texts }),
+    signal,
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || '토큰 계산에 실패했습니다.');
+  }
+  return res.json();
+}
+
 export async function runEtlParse(params: ParseRequestParams): Promise<EtlResult> {
   const res = await fetch('/api/etl/parse', {
     method: 'POST',

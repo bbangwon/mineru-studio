@@ -46,6 +46,7 @@ import {
   estimateKoreanTokens,
   formatDisplayChunkId,
 } from '../utils/idUtils';
+import { fetchTokenCounts } from '../utils/tokenApi';
 import {
   getChunkKind,
   hasTableData,
@@ -1312,6 +1313,45 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
 
     onUpdateChunk(updated, true);
   };
+
+  // 편집 중인 청크 텍스트에 대해 백엔드 BGE-m3-ko 토크나이저로 정확한 토큰 수를 비동기 동기화
+  const activeChunkRef = useRef(activeChunk);
+  activeChunkRef.current = activeChunk;
+  const onUpdateChunkRef = useRef(onUpdateChunk);
+  onUpdateChunkRef.current = onUpdateChunk;
+
+  useEffect(() => {
+    if (!activeChunk?.is_edited) return;
+    const targetId = activeChunk.chunk_id;
+    const targetText = activeChunk.text || '';
+    if (!targetText.trim()) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetchTokenCounts([targetText], controller.signal)
+        .then(([exactCount]) => {
+          if (controller.signal.aborted) return;
+          const latest = activeChunkRef.current;
+          if (
+            latest &&
+            latest.chunk_id === targetId &&
+            (latest.text || '') === targetText &&
+            typeof exactCount === 'number' &&
+            latest.token_estimate !== exactCount
+          ) {
+            onUpdateChunkRef.current({ ...latest, token_estimate: exactCount }, true);
+          }
+        })
+        .catch(() => {
+          // AbortError 또는 네트워크 오류 시 기존 추정치 유지
+        });
+    }, 200);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeChunk?.chunk_id, activeChunk?.text, activeChunk?.is_edited]);
 
   // Re-synchronize composite raw_html from text manually
   const handleSyncRawHtmlFromText = () => {

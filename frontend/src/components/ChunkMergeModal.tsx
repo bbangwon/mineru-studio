@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { ChildChunk, ParentSection } from '../types';
 import { estimateKoreanTokens } from '../utils/idUtils';
+import { useTokenCount } from '../hooks/useTokenCount';
 import { mergeChunkAssets } from '../utils/tableChunkUtils';
 import { getChunkKind } from '../utils/chunkKindUtils';
 import { CopyableBadge } from './CopyableBadge';
@@ -83,9 +84,10 @@ export const ChunkMergeModal: React.FC<ChunkMergeModalProps> = ({
     setPageEnd(maxPageCalculated > minPageCalculated ? maxPageCalculated : '');
   }, [selectedChunks, separator, defaultMergedId, minPageCalculated, maxPageCalculated]);
 
+  const totalWords = useTokenCount(mergedText);
+
   if (selectedChunks.length < 2) return null;
 
-  const totalWords = countWords(mergedText);
   const totalChars = mergedText.length;
   const isOverLimit = totalWords > 512;
   const isUnderLimit = totalWords < 20;

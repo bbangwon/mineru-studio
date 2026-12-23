@@ -23,6 +23,13 @@ import type {
   AddChildData,
 } from '../types';
 
+function sumChildTokenEstimates(chunks: ChildChunk[]): number {
+  return chunks.reduce(
+    (total, chunk) => total + (chunk.token_estimate || estimateKoreanTokens(chunk.text)),
+    0
+  );
+}
+
 export interface UseHierarchyMutationsProps {
   etlData: HierarchicalEtlResult | null;
   setEtlData: React.Dispatch<React.SetStateAction<HierarchicalEtlResult | null>>;
@@ -102,7 +109,7 @@ export function useHierarchyMutations({
               ...p,
               child_chunk_ids: filtered,
               text: pText,
-              token_estimate: estimateKoreanTokens(pText),
+              token_estimate: sumChildTokenEstimates(childObjects),
               page_range: [minP, maxP] as [number, number],
               is_edited: true,
             };
@@ -117,7 +124,7 @@ export function useHierarchyMutations({
               ...p,
               child_chunk_ids: added,
               text: pText,
-              token_estimate: estimateKoreanTokens(pText),
+              token_estimate: sumChildTokenEstimates(childObjects),
               page_range: [minP, maxP] as [number, number],
               is_edited: true,
             };
@@ -137,7 +144,7 @@ export function useHierarchyMutations({
           return {
             ...p,
             text: pText,
-            token_estimate: estimateKoreanTokens(pText),
+            token_estimate: sumChildTokenEstimates(childObjects),
             page_range: [minP, maxP] as [number, number],
             is_edited: true,
           };
@@ -659,7 +666,7 @@ export function useHierarchyMutations({
           ...p,
           child_chunk_ids: newChildIds,
           text: parentText,
-          token_estimate: estimateKoreanTokens(parentText),
+          token_estimate: sumChildTokenEstimates(childObjects),
           page_range: [minP, maxP] as [number, number],
           is_edited: true,
         };
@@ -834,7 +841,7 @@ export function useHierarchyMutations({
         ...p,
         child_chunk_ids: newChildIds,
         text: parentText,
-        token_estimate: estimateKoreanTokens(parentText),
+        token_estimate: sumChildTokenEstimates(childObjects),
         page_range: [minP, maxP] as [number, number],
         is_edited: true,
       });
@@ -936,7 +943,7 @@ export function useHierarchyMutations({
           ...p,
           child_chunk_ids: newChildIds,
           text: parentText,
-          token_estimate: estimateKoreanTokens(parentText),
+          token_estimate: sumChildTokenEstimates(childObjects),
           page_range: [minP, maxP] as [number, number],
           is_edited: true,
         });
@@ -1140,7 +1147,7 @@ export function useHierarchyMutations({
         section_id: createNewParent.sectionId,
         title: createNewParent.title,
         text: combinedText,
-        token_estimate: estimateKoreanTokens(combinedText),
+        token_estimate: sumChildTokenEstimates(targetChildObjs),
         child_chunk_ids: [...chunkIds],
         page_range: [minPage, maxPage],
         is_edited: true,
@@ -1234,7 +1241,7 @@ export function useHierarchyMutations({
             ...p,
             child_chunk_ids: remainingCids,
             text: pText,
-            token_estimate: estimateKoreanTokens(pText),
+            token_estimate: sumChildTokenEstimates(remainingChildObjs),
             page_range: [minP, maxP] as [number, number],
             is_edited: true,
           };
@@ -1262,7 +1269,7 @@ export function useHierarchyMutations({
         return {
           ...p,
           text: pText,
-          token_estimate: estimateKoreanTokens(pText),
+          token_estimate: sumChildTokenEstimates(pChildren),
           page_range: [minP, maxP] as [number, number],
           is_edited: true,
         };

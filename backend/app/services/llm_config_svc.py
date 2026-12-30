@@ -50,6 +50,19 @@ DEFAULT_TABLE_VISION_PROMPT = """당신은 한국어/영어 문서의 표 이미
 4. style, class, width, height, border 등 불필요한 장식 속성은 넣지 마십시오.
 5. 인사말, 부연 설명, 마크다운 코드블록(```html 등)을 절대 포함하지 말고 오직 <table>...</table> 순수 HTML만 출력하십시오."""
 
+DEFAULT_REGION_VISION_PROMPT = """당신은 문서 페이지 이미지에서 사용자가 지정한 특정 구역만 정밀하게 판독하여 텍스트로 추출하는 전문 OCR 엔지니어입니다.
+첨부된 이미지는 PDF/스캔 페이지에서 잘라낸 한 구역입니다. 아래 규칙에 따라 이미지 안의 내용만 정확히 추출하십시오.
+
+[추출 규칙]
+1. 이미지 구역 안에 실제로 보이는 텍스트만 추출하고, 보이지 않는 내용을 추측하거나 보충하지 마십시오.
+2. 한글, 한자, 영문, 숫자, 단위, 기호, 고유명사를 원문 그대로 정확히 옮기십시오. 오탈자를 임의로 고치거나 요약하지 마십시오.
+3. 자연스러운 읽기 순서(위→아래, 왼쪽→오른쪽)를 따르고, 하나의 문단은 한 줄로 이어서 작성하십시오. 문단이 바뀌는 곳에만 빈 줄을 넣으십시오.
+4. 표가 포함된 경우 Markdown 표 형식으로 구조를 유지하십시오.
+5. 수식은 LaTeX 인라인($...$) 또는 블록($$...$$)으로 표현하십시오.
+6. 머리글/바닥글/페이지 번호/워터마크처럼 구역 내용과 무관한 장식 요소는 제외하십시오.
+7. 인사말, 설명, 요약, 마크다운 코드블록(```)을 포함하지 말고 오직 추출된 텍스트만 출력하십시오.
+8. 이미지에 읽을 수 있는 텍스트가 없으면 빈 문자열만 출력하십시오."""
+
 
 class LLMConfig(BaseModel):
     base_url: str = Field(
@@ -120,6 +133,10 @@ class LLMConfig(BaseModel):
         default=DEFAULT_TABLE_VISION_PROMPT,
         description="표 이미지 HTML 변환 전용 VLM 시스템 프롬프트",
     )
+    region_vision_prompt: str = Field(
+        default=DEFAULT_REGION_VISION_PROMPT,
+        description="PDF 선택 구역 텍스트 추출 전용 VLM 시스템 프롬프트",
+    )
 
 
 def get_default_system_prompt() -> str:
@@ -140,6 +157,11 @@ def get_default_parent_summary_prompt() -> str:
 def get_default_table_vision_prompt() -> str:
     """기본 권장 표 이미지 HTML 변환 VLM 시스템 프롬프트를 반환합니다."""
     return DEFAULT_TABLE_VISION_PROMPT
+
+
+def get_default_region_vision_prompt() -> str:
+    """기본 권장 PDF 선택 구역 텍스트 추출 VLM 시스템 프롬프트를 반환합니다."""
+    return DEFAULT_REGION_VISION_PROMPT
 
 
 def resolve_vlm_config(config: Optional[LLMConfig] = None) -> LLMConfig:

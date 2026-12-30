@@ -8,6 +8,7 @@ import {
   Edit2,
   GripVertical,
   Columns3,
+  Crop,
   FileText,
 } from 'lucide-react';
 import type {
@@ -392,6 +393,8 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
   // PDF Viewer (원본 대조 모드) States
   const [isPdfViewerOpen, setIsPdfViewerOpen] = useState(false);
   const [pdfOverlayPane, setPdfOverlayPane] = useState<'tree' | 'list' | null>(null);
+  // 구역 ETL 모드: PDF 위 드래그 선택 → VLM 텍스트 추출 → 클립보드 복사 (3번 키)
+  const [isRegionEtlMode, setIsRegionEtlMode] = useState(false);
   const [pdfSplitRatio, setPdfSplitRatio] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('mineru_pdf_split_ratio');
@@ -1022,9 +1025,17 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
     if (prevActivePdfRef.current !== activePdf) {
       prevActivePdfRef.current = activePdf;
       setPdfOverlayPane(null);
+      setIsRegionEtlMode(false);
       setPdfCurrentPage(clampPdfPage(activeChunkPageNumber || 1));
     }
   }, [activePdf, activeChunkPageNumber, clampPdfPage]);
+
+  // PDF 뷰어가 닫히면 구역 ETL 모드도 함께 종료
+  useEffect(() => {
+    if (!isPdfViewerOpen) {
+      setIsRegionEtlMode(false);
+    }
+  }, [isPdfViewerOpen]);
 
   useEffect(() => {
     try {
@@ -1776,12 +1787,20 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
       ) {
         if (e.code === 'Digit1' || e.key === '1') {
           e.preventDefault();
+          setIsRegionEtlMode(false);
           setPdfOverlayPane((prev) => (prev === 'tree' ? null : 'tree'));
           return;
         }
         if (e.code === 'Digit2' || e.key === '2') {
           e.preventDefault();
+          setIsRegionEtlMode(false);
           setPdfOverlayPane((prev) => (prev === 'list' ? null : 'list'));
+          return;
+        }
+        if (e.code === 'Digit3' || e.key === '3') {
+          e.preventDefault();
+          setPdfOverlayPane(null);
+          setIsRegionEtlMode((prev) => !prev);
           return;
         }
       }
@@ -2103,6 +2122,8 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
               activeChunkPageEnd={activeChunk?.page_end}
               onClose={() => setMobileTab('editor')}
               disableShortcuts={hasOpenModal}
+              regionEtlMode={isRegionEtlMode}
+              onToggleRegionEtlMode={() => setIsRegionEtlMode((prev) => !prev)}
               className="flex-1"
             />
           </div>
@@ -2144,6 +2165,23 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
                   {filteredChunks.length > 99 ? '99+' : filteredChunks.length}
                 </span>
               )}
+            </button>
+
+            <div className="w-5 border-t border-slate-200 dark:border-slate-700 my-0.5" />
+
+            <button
+              type="button"
+              onClick={() => setIsRegionEtlMode((prev) => !prev)}
+              disabled={!activePdf}
+              aria-pressed={isRegionEtlMode}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                isRegionEtlMode
+                  ? 'bg-amber-500 text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:bg-amber-50 dark:hover:bg-amber-950/60 hover:text-amber-600 dark:hover:text-amber-300'
+              }`}
+              title="구역 VLM ETL 모드 켜기/끄기 (3) — PDF 영역을 드래그해 텍스트 추출 후 복사"
+            >
+              <Crop className="w-4 h-4" />
             </button>
 
             <div className="w-5 border-t border-slate-200 dark:border-slate-700 my-0.5" />
@@ -2200,6 +2238,8 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
                   }
                 }}
                 disableShortcuts={hasOpenModal}
+                regionEtlMode={isRegionEtlMode}
+                onToggleRegionEtlMode={() => setIsRegionEtlMode((prev) => !prev)}
                 className="flex-1"
               />
             </div>

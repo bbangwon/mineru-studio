@@ -431,6 +431,12 @@ export async function getDefaultTableVisionPrompt(): Promise<{ default_prompt: s
   return res.json();
 }
 
+export async function getDefaultRegionVisionPrompt(): Promise<{ default_prompt: string }> {
+  const res = await fetch('/api/llm/config/default-region-vision-prompt');
+  if (!res.ok) throw new Error('기본 구역 Vision 프롬프트를 불러오지 못했습니다.');
+  return res.json();
+}
+
 export async function getLLMModels(
   baseUrl?: string,
   apiKey?: string
@@ -529,6 +535,22 @@ export async function refineTableWithVision(params: {
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Vision LLM 표 HTML 재생성 실패');
+  }
+  return res.json();
+}
+
+export async function extractRegionWithVision(params: {
+  image_base64: string;
+  custom_prompt?: string;
+}): Promise<import('../types').RegionVisionExtractResponse> {
+  const res = await fetch('/api/llm/extract-region-vision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Vision LLM 구역 텍스트 추출 실패');
   }
   return res.json();
 }

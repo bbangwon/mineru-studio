@@ -13,6 +13,7 @@ from backend.app.services.chunker.text_normalizer import estimate_korean_tokens
 from backend.app.services.llm_config_svc import (
     BASE_DIR,
     LLMConfig,
+    get_default_region_vision_prompt,
     get_llm_config,
     resolve_vlm_config,
 )
@@ -486,6 +487,51 @@ class LLMRefineService:
         return {
             "success": True,
             "html": clean_html,
+            "model": vlm_cfg.model_name,
+            "elapsed_seconds": round(elapsed_sec, 2),
+        }
+
+    async def extract_region_text(
+        self,
+        image_base64: Optional[str] = None,
+        custom_prompt: Optional[str] = None,
+        config: Optional[LLMConfig] = None,
+    ) -> Dict[str, Any]:
+        """PDF에서 사용자가 선택한 특정 구역 이미지를 Vision LLM으로 판독하여 텍스트로 추출합니다."""
+        if not (image_base64 and image_base64.strip()):
+            raise ValueError("구역 이미지 데이터가 필요합니다.")
+
+        base_cfg = config or get_llm_config()
+        vlm_cfg = resolve_vlm_config(base_cfg)
+
+        image_b64, mime_type = _load_and_encode_image(
+            image_base64=image_base64,
+            max_side=2560,
+        )
+
+        system_prompt = (
+            custom_prompt.strip()
+            if (custom_prompt and custom_prompt.strip())
+            else (base_cfg.region_vision_prompt or "").strip()
+        )
+        if not system_prompt:
+            system_prompt = get_default_region_vision_prompt()
+
+        user_text = "첨부된 이미지 구역의 텍스트를 규칙에 따라 원문 그대로 추출해 주세요."
+
+        start_time = time.perf_counter()
+        raw_content = await self._post_vision_chat(
+            cfg=vlm_cfg,
+            system_prompt=system_prompt,
+            user_text=user_text,
+            image_b64=image_b64,
+            mime_type=mime_type,
+        )
+        elapsed_sec = time.perf_counter() - start_time
+
+        return {
+            "success": True,
+            "text": _clean_markdown_fence(raw_content),
             "model": vlm_cfg.model_name,
             "elapsed_seconds": round(elapsed_sec, 2),
         }

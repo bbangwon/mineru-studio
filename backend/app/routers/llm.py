@@ -13,6 +13,7 @@ from backend.app.services.llm_config_svc import (
     get_default_system_prompt,
     get_default_summary_prompt,
     get_default_parent_summary_prompt,
+    get_default_region_vision_prompt,
     get_default_table_vision_prompt,
     get_llm_config,
     save_llm_config,
@@ -58,6 +59,11 @@ class RefineTableVisionRequest(BaseModel):
     custom_prompt: Optional[str] = None
 
 
+class RegionVisionExtractRequest(BaseModel):
+    image_base64: str
+    custom_prompt: Optional[str] = None
+
+
 @router.get("/config")
 async def api_get_llm_config():
     """현재 저장된 LLM 설정 조회"""
@@ -96,6 +102,12 @@ async def api_get_default_parent_summary_prompt():
 async def api_get_default_table_vision_prompt():
     """기본 표 이미지 HTML 변환 VLM 시스템 프롬프트 조회"""
     return {"default_prompt": get_default_table_vision_prompt()}
+
+
+@router.get("/config/default-region-vision-prompt")
+async def api_get_default_region_vision_prompt():
+    """기본 PDF 선택 구역 텍스트 추출 VLM 시스템 프롬프트 조회"""
+    return {"default_prompt": get_default_region_vision_prompt()}
 
 
 @router.get("/models")
@@ -297,6 +309,27 @@ async def api_refine_table_vision(req: RefineTableVisionRequest):
         raise HTTPException(
             status_code=500,
             detail=f"Vision LLM 표 HTML 재생성 중 오류가 발생했습니다: {str(e)}",
+        )
+
+
+@router.post("/extract-region-vision")
+async def api_extract_region_vision(req: RegionVisionExtractRequest):
+    """PDF에서 선택한 특정 구역 이미지를 Vision LLM으로 판독하여 텍스트로 추출합니다."""
+    if not req.image_base64 or not req.image_base64.strip():
+        raise HTTPException(status_code=400, detail="구역 이미지 데이터가 비어 있습니다.")
+
+    try:
+        result = await llm_refine_svc.extract_region_text(
+            image_base64=req.image_base64,
+            custom_prompt=req.custom_prompt,
+        )
+        return result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Vision LLM 구역 텍스트 추출 중 오류가 발생했습니다: {str(e)}",
         )
 
 

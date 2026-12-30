@@ -361,6 +361,7 @@ export interface LLMConfig {
   vlm_max_tokens?: number;
   vlm_timeout?: number;
   table_vision_prompt?: string;
+  region_vision_prompt?: string;
 }
 
 export interface TableImageCandidate {
@@ -380,6 +381,13 @@ export interface TableImageCandidatesResponse {
 export interface RefineTableVisionResponse {
   success: boolean;
   html: string;
+  model: string;
+  elapsed_seconds: number;
+}
+
+export interface RegionVisionExtractResponse {
+  success: boolean;
+  text: string;
   model: string;
   elapsed_seconds: number;
 }

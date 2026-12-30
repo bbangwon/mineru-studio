@@ -23,6 +23,7 @@ import {
   getDefaultSummaryPrompt,
   getDefaultParentSummaryPrompt,
   getDefaultTableVisionPrompt,
+  getDefaultRegionVisionPrompt,
   testLLMConnection,
   getLLMModels,
 } from '../api/client';
@@ -70,9 +71,10 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
     vlm_max_tokens: 4096,
     vlm_timeout: 120,
     table_vision_prompt: '',
+    region_vision_prompt: '',
   });
 
-  const [promptTab, setPromptTab] = useState<'refine' | 'summary' | 'parent_summary' | 'table_vision'>('refine');
+  const [promptTab, setPromptTab] = useState<'refine' | 'summary' | 'parent_summary' | 'table_vision' | 'region_vision'>('refine');
   const [isLoading, setIsLoading] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [isTestingVlm, setIsTestingVlm] = useState(false);
@@ -147,6 +149,17 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch (err: any) {
       setErrorMsg(err.message || '기본 표 Vision 프롬프트를 불러오지 못했습니다.');
+    }
+  };
+
+  const handleRestoreDefaultRegionVisionPrompt = async () => {
+    try {
+      const res = await getDefaultRegionVisionPrompt();
+      setConfig((prev) => ({ ...prev, region_vision_prompt: res.default_prompt }));
+      setSuccessMsg('기본 권장 구역 ETL(VLM) 시스템 프롬프트로 복원되었습니다.');
+      setTimeout(() => setSuccessMsg(null), 3000);
+    } catch (err: any) {
+      setErrorMsg(err.message || '기본 구역 Vision 프롬프트를 불러오지 못했습니다.');
     }
   };
 
@@ -671,10 +684,10 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
             )}
           </div>
 
-          {/* 5. System Prompt Editor (Tabs: Refine / Summary / Parent Summary / Table Vision) */}
+          {/* 5. System Prompt Editor (Tabs: Refine / Summary / Parent Summary / Table Vision / Region Vision) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setPromptTab('refine')}
@@ -723,6 +736,18 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>표 HTML(VLM)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPromptTab('region_vision')}
+                  className={`text-xs font-bold px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                    promptTab === 'region_vision'
+                      ? 'bg-amber-600 text-white shadow-2xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>구역 ETL(VLM)</span>
+                </button>
               </div>
 
               {promptTab === 'refine' ? (
@@ -755,7 +780,7 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                   <RotateCcw className="w-3 h-3" />
                   <span>부모 요약 기본값 복원</span>
                 </button>
-              ) : (
+              ) : promptTab === 'table_vision' ? (
                 <button
                   type="button"
                   onClick={handleRestoreDefaultTableVisionPrompt}
@@ -764,6 +789,16 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>표 HTML 기본값 복원</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRestoreDefaultRegionVisionPrompt}
+                  className="text-[11px] text-amber-600 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 font-semibold flex items-center gap-1 cursor-pointer hover:underline"
+                  title="기본 권장 구역 ETL(VLM) 프롬프트로 복원합니다"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>구역 ETL 기본값 복원</span>
                 </button>
               )}
             </div>
@@ -807,7 +842,7 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                   부모 청크 특화 프롬프트. 동적 플레이스홀더: {'{target_sentences}'}, {'{target_chars}'}
                 </p>
               </div>
-            ) : (
+            ) : promptTab === 'table_vision' ? (
               <div className="space-y-1.5">
                 <textarea
                   rows={8}
@@ -818,6 +853,19 @@ export const LLMConfigModal: React.FC<LLMConfigModalProps> = ({
                 />
                 <p className="text-[11px] text-violet-600 dark:text-violet-400 font-medium">
                   표 편집기의 Vision LLM 표 재생성 시 사용되는 시스템 프롬프트입니다. (rowspan/colspan 보존 및 순수 HTML 출력)
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <textarea
+                  rows={8}
+                  value={config.region_vision_prompt || ''}
+                  onChange={(e) => setConfig({ ...config, region_vision_prompt: e.target.value })}
+                  className="w-full font-sans text-xs p-3 bg-slate-50 dark:bg-slate-950/60 border border-amber-200 dark:border-amber-800 rounded-xl focus:bg-white dark:focus:bg-slate-950 focus:outline-hidden focus:ring-2 focus:ring-amber-500 leading-relaxed text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                  placeholder="PDF에서 선택한 구역을 텍스트로 추출하는 VLM 시스템 프롬프트를 입력하세요..."
+                />
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                  PDF 뷰어의 구역 ETL(3번 키)에서 사용됩니다. 표는 Markdown 표, 수식은 LaTeX로 유지하도록 지시합니다.
                 </p>
               </div>
             )}

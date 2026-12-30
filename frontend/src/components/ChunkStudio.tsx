@@ -134,6 +134,22 @@ interface ChunkStudioProps {
   isLoading: boolean;
 }
 
+type PdfOverlayPaneKey = 'tree' | 'list';
+
+// PDF 모드 오버레이 드로어 기본 폭 / 최소 폭 (px)
+const PDF_OVERLAY_WIDTH_DEFAULTS: Record<PdfOverlayPaneKey, number> = {
+  tree: 520,
+  list: 600,
+};
+const PDF_OVERLAY_MIN_WIDTH = 320;
+// 드로어 오른쪽에 남겨두는 여백 (백드롭 클릭으로 닫을 수 있는 영역)
+const PDF_OVERLAY_RIGHT_GUTTER = 48;
+
+const clampPdfOverlayWidth = (width: number, containerWidth: number) => {
+  const maxWidth = Math.max(PDF_OVERLAY_MIN_WIDTH, containerWidth - PDF_OVERLAY_RIGHT_GUTTER);
+  return Math.round(Math.min(Math.max(width, PDF_OVERLAY_MIN_WIDTH), maxWidth));
+};
+
 export const ChunkStudio: React.FC<ChunkStudioProps> = ({
   parentSections,
   childChunks,
@@ -393,6 +409,27 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
   // PDF Viewer (원본 대조 모드) States
   const [isPdfViewerOpen, setIsPdfViewerOpen] = useState(false);
   const [pdfOverlayPane, setPdfOverlayPane] = useState<'tree' | 'list' | null>(null);
+  // 오버레이 드로어 폭 (패널별로 기억, 드래그로 조절)
+  const [pdfOverlayWidths, setPdfOverlayWidths] = useState<Record<PdfOverlayPaneKey, number>>(() => {
+    const widths = { ...PDF_OVERLAY_WIDTH_DEFAULTS };
+    try {
+      const saved = localStorage.getItem('mineru_pdf_overlay_widths');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<Record<PdfOverlayPaneKey, number>> | null;
+        (Object.keys(widths) as PdfOverlayPaneKey[]).forEach((key) => {
+          const value = parsed?.[key];
+          if (typeof value === 'number' && Number.isFinite(value)) {
+            widths[key] = Math.max(PDF_OVERLAY_MIN_WIDTH, Math.round(value));
+          }
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return widths;
+  });
+  const [isResizingPdfOverlay, setIsResizingPdfOverlay] = useState(false);
+  const pdfOverlayContainerRef = useRef<HTMLDivElement | null>(null);
   // 구역 ETL 모드: PDF 위 드래그 선택 → VLM 텍스트 추출 → 클립보드 복사 (3번 키)
   const [isRegionEtlMode, setIsRegionEtlMode] = useState(false);
   const [pdfSplitRatio, setPdfSplitRatio] = useState<number>(() => {
@@ -1044,6 +1081,56 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
       // ignore storage errors
     }
   }, [pdfSplitRatio]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('mineru_pdf_overlay_widths', JSON.stringify(pdfOverlayWidths));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pdfOverlayWidths]);
+
+  const handlePdfOverlayResizePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !pdfOverlayPane) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const container = pdfOverlayContainerRef.current;
+    if (!container) return;
+
+    const pane = pdfOverlayPane;
+    activePointerCleanupRef.current?.();
+    setIsResizingPdfOverlay(true);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const nextWidth = clampPdfOverlayWidth(moveEvent.clientX - rect.left, rect.width);
+      setPdfOverlayWidths((prev) =>
+        prev[pane] === nextWidth ? prev : { ...prev, [pane]: nextWidth }
+      );
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      setIsResizingPdfOverlay(false);
+      activePointerCleanupRef.current = null;
+    };
+
+    activePointerCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }, [pdfOverlayPane]);
+
+  const resetPdfOverlayWidth = useCallback(() => {
+    if (!pdfOverlayPane) return;
+    setPdfOverlayWidths((prev) => ({
+      ...prev,
+      [pdfOverlayPane]: PDF_OVERLAY_WIDTH_DEFAULTS[pdfOverlayPane],
+    }));
+  }, [pdfOverlayPane]);
 
   const handlePdfSplitPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -2263,25 +2350,42 @@ export const ChunkStudio: React.FC<ChunkStudioProps> = ({
 
           {/* Desktop Temporary Overlay Drawer (1열 트리 / 2열 목록) */}
           {pdfOverlayPane && (
-            <div className="hidden lg:block absolute inset-y-0 left-10 right-0 z-30">
+            <div
+              ref={pdfOverlayContainerRef}
+              className={`hidden lg:block absolute inset-y-0 left-10 right-0 z-30 ${
+                isResizingPdfOverlay ? 'select-none' : ''
+              }`}
+            >
               {/* Backdrop */}
               <div
                 onClick={closePdfOverlay}
                 className="absolute inset-0 bg-slate-900/35 backdrop-blur-[1px]"
               />
-              {/* Drawer Panel */}
+              {/* Drawer Panel + Resize Handle */}
               <div
-                className={`relative z-10 h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden ${
-                  pdfOverlayPane === 'tree'
-                    ? 'w-[340px] sm:w-[400px] max-w-[85%]'
-                    : 'w-[380px] sm:w-[440px] max-w-[85%]'
-                }`}
+                style={{ width: pdfOverlayWidths[pdfOverlayPane], maxWidth: '92%' }}
+                className="relative z-10 h-full flex"
               >
-                {pdfOverlayPane === 'tree' ? (
-                  <HierarchyPane isOverlayMode onCloseOverlay={closePdfOverlay} />
-                ) : (
-                  <ChunkListPane isOverlayMode onCloseOverlay={closePdfOverlay} />
-                )}
+                <div className="flex-1 min-w-0 h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+                  {pdfOverlayPane === 'tree' ? (
+                    <HierarchyPane isOverlayMode onCloseOverlay={closePdfOverlay} />
+                  ) : (
+                    <ChunkListPane isOverlayMode onCloseOverlay={closePdfOverlay} />
+                  )}
+                </div>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="오버레이 패널 폭 조절"
+                  onPointerDown={handlePdfOverlayResizePointerDown}
+                  onDoubleClick={resetPdfOverlayWidth}
+                  className="w-1.5 shrink-0 h-full cursor-col-resize bg-slate-200/80 dark:bg-slate-800 hover:bg-indigo-400/70 dark:hover:bg-indigo-600/70 transition-colors group"
+                  title="드래그하여 폭 조절 (더블클릭 시 기본 폭으로 초기화)"
+                >
+                  <div className="w-full h-full flex items-center justify-center">
+                    <div className="w-0.5 h-8 rounded-full bg-slate-400/70 dark:bg-slate-600 group-hover:bg-white transition-colors" />
+                  </div>
+                </div>
               </div>
             </div>
           )}

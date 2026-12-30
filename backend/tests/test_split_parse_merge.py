@@ -60,7 +60,9 @@ def test_split_parse_and_merge_preserves_page_numbers(tmp_path: Path):
     _make_sample_middle_zip(zip1, [0, 1], total_pages=5)
     _make_sample_middle_zip(zip2, [3, 4], total_pages=5)
 
-    with patch.object(svc, "_run_mineru_cli", side_effect=[(zip1, 1.2, None), (zip2, 1.5, None)]):
+    with patch.object(
+        svc, "_run_mineru_cli", side_effect=[(zip1, 1.2, None, False), (zip2, 1.5, None, False)]
+    ):
         res1 = svc.parse_pdf_part(
             pdf_path=pdf_path,
             output_dir=out_dir,
@@ -138,7 +140,7 @@ def test_split_parse_api_endpoints(tmp_path: Path, monkeypatch):
     zip_path = tmp_path / "api_batch.zip"
     _make_sample_middle_zip(zip_path, [0, 1, 2, 3], total_pages=4)
 
-    with patch.object(svc, "_run_mineru_cli", return_value=(zip_path, 0.5, None)):
+    with patch.object(svc, "_run_mineru_cli", return_value=(zip_path, 0.5, None, False)):
         part_res = svc.parse_pdf_part(
             pdf_path=pdf_file,
             output_dir=out_dir / "mineru_standard_ocr_korean",

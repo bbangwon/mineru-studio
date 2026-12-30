@@ -440,6 +440,8 @@ async def start_etl_job(req: ParseRequest, background_tasks: BackgroundTasks):
         "elapsed_time": 0,
         "result": None,
         "error": None,
+        "cancel_requested": False,
+        "progress_pct": None,
     }
 
     background_tasks.add_task(job_manager.process_etl_job, task_id, req.model_dump(), str(pdf_path))
@@ -583,6 +585,23 @@ async def get_job_status(task_id: str):
     if job["status"] in ["pending", "running"]:
         job_copy["elapsed_time"] = round(time.time() - job["created_at"], 1)
     return job_copy
+
+
+@router.post("/jobs/{task_id}/cancel")
+async def cancel_job(task_id: str):
+    """실행 중/대기 중인 백그라운드 ETL 태스크에 중단을 요청합니다."""
+    result = job_manager.request_cancel(task_id)
+    if not result.get("success"):
+        if result.get("reason") == "not_found":
+            raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(status_code=409, detail="이미 종료된 작업은 중단할 수 없습니다.")
+
+    return {
+        "success": True,
+        "task_id": task_id,
+        "status": "cancelling",
+        "message": "작업 중단 요청을 보냈습니다.",
+    }
 
 
 @router.get("/export/jsonl")

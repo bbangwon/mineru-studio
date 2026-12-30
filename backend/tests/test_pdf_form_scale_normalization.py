@@ -110,7 +110,7 @@ def test_mineru_service_parse_pdf_uses_normalized_temp_file_and_cleans_up(tmp_pa
 
     captured_cmds = []
 
-    def fake_run(cmd, **kwargs):
+    def fake_popen(cmd, **kwargs):
         captured_cmds.append(cmd)
         # Input path passed to mineru-kit should be the temporary normalized PDF
         norm_input = Path(cmd[2])
@@ -118,14 +118,34 @@ def test_mineru_service_parse_pdf_uses_normalized_temp_file_and_cleans_up(tmp_pa
         assert norm_input.exists()
         assert norm_input.name.startswith(".tmp_norm_")
 
+        class _Stdout:
+            def __init__(self, payload: bytes):
+                self._payload = payload
+
+            def read1(self, size):
+                payload, self._payload = self._payload, b""
+                return payload
+
         class Proc:
+            pid = 999999
             returncode = 1
-            stdout = "mocked stop"
+
+            def __init__(self):
+                self.stdout = _Stdout(b"mocked stop")
+
+            def poll(self):
+                return self.returncode
+
+            def send_signal(self, sig):
+                pass
+
+            def wait(self, timeout=None):
+                return self.returncode
 
         return Proc()
 
     svc = MineruService()
-    with patch("backend.app.services.mineru_svc.subprocess.run", side_effect=fake_run):
+    with patch("backend.app.services.mineru_svc.subprocess.Popen", side_effect=fake_popen):
         res = svc.parse_pdf(src, out_dir, backend="basic", method="auto")
 
     assert res["success"] is False

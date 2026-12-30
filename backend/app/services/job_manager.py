@@ -1,5 +1,7 @@
 import json
 import logging
+import subprocess
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -29,6 +31,11 @@ class JobManager:
         self.latest_content_list_path: Optional[Path] = None
         self.current_selected_pdf_name: Optional[str] = None
         self.jobs_db: Dict[str, Dict[str, Any]] = {}
+        # 취소 요청(Event)과 현재 실행 중인 MinerU 프로세스 핸들은 jobs_db에 넣지 않습니다.
+        # (jobs_db는 API 응답으로 직렬화되므로 Popen/Event를 섞으면 안 됩니다.)
+        self._cancel_events: Dict[str, threading.Event] = {}
+        self._active_procs: Dict[str, subprocess.Popen] = {}
+        self._cancel_lock = threading.Lock()
 
     def get_active_pdf_path(self) -> Optional[Path]:
         if self.current_selected_pdf_name:
@@ -51,9 +58,69 @@ class JobManager:
             "created_at": time.time(),
             "result": None,
             "error": None,
+            "cancel_requested": False,
+            "progress_pct": None,
         }
         self.jobs_db[task_id] = job_info
+        self._ensure_cancel_event(task_id)
         return job_info
+
+    def _ensure_cancel_event(self, task_id: str) -> threading.Event:
+        with self._cancel_lock:
+            event = self._cancel_events.get(task_id)
+            if event is None:
+                event = threading.Event()
+                self._cancel_events[task_id] = event
+            return event
+
+    def _register_proc(self, task_id: str, proc: subprocess.Popen) -> None:
+        with self._cancel_lock:
+            self._active_procs[task_id] = proc
+
+    def _clear_cancel_state(self, task_id: str) -> None:
+        with self._cancel_lock:
+            self._cancel_events.pop(task_id, None)
+            self._active_procs.pop(task_id, None)
+
+    def _update_progress(self, task_id: str, progress: Dict[str, Any]) -> None:
+        """MinerU 스트리밍 파서가 전달한 진행률 스냅샷을 작업 상태에 반영합니다."""
+        job = self.jobs_db.get(task_id)
+        if not job:
+            return
+        pct = progress.get("pct")
+        if pct is not None:
+            try:
+                job["progress_pct"] = max(0, min(100, int(pct)))
+            except (TypeError, ValueError):
+                pass
+        msg = progress.get("msg")
+        if msg:
+            job["progress_msg"] = str(msg)
+
+    def request_cancel(self, task_id: str) -> Dict[str, Any]:
+        """실행 중/대기 중인 작업에 중단을 요청합니다.
+
+        실제 프로세스 종료는 워커 스레드가 1초 이내에 cancel_event를 확인해 수행합니다.
+        """
+        job = self.jobs_db.get(task_id)
+        if not job:
+            return {"success": False, "reason": "not_found"}
+        if job.get("status") not in ("pending", "running"):
+            return {"success": False, "reason": "not_running", "status": job.get("status")}
+
+        event = self._ensure_cancel_event(task_id)
+        event.set()
+        job["cancel_requested"] = True
+        job["progress_msg"] = "사용자 요청으로 중단 처리 중..."
+        return {"success": True, "task_id": task_id}
+
+    @staticmethod
+    def _mark_cancelled(job: Dict[str, Any], start_time: float) -> None:
+        job["status"] = "cancelled"
+        job["progress_msg"] = "사용자 요청으로 중단되었습니다."
+        job["elapsed_time"] = round(time.time() - start_time, 1)
+        job["result"] = None
+        job["error"] = None
 
     def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         return self.jobs_db.get(task_id)
@@ -120,7 +187,13 @@ class JobManager:
         mode = (req_data.get("mode") or "full").strip().lower()
         job["status"] = "running"
         job["mode"] = mode
+        job.setdefault("cancel_requested", False)
         start_time = time.time()
+        cancel_event = self._ensure_cancel_event(task_id)
+        if cancel_event.is_set():
+            self._mark_cancelled(job, start_time)
+            self._clear_cancel_state(task_id)
+            return
 
         all_pages = req_data.get("all_pages", False)
         start_p = None if all_pages else req_data.get("start_page", 0)
@@ -151,13 +224,20 @@ class JobManager:
                     method=method,
                     formula=formula,
                     total_pages=total_pages,
+                    cancel_event=cancel_event,
+                    on_proc_start=lambda p: self._register_proc(task_id, p),
+                    progress_cb=lambda p: self._update_progress(task_id, p),
                 )
+                if parse_res.get("cancelled") or cancel_event.is_set():
+                    self._mark_cancelled(job, start_time)
+                    return
                 if not parse_res.get("success"):
                     job["status"] = "failed"
                     job["error"] = parse_res.get("error", "MinerU part parse failed")
                     job["elapsed_time"] = round(time.time() - start_time, 1)
                     return
 
+                job["progress_pct"] = 100
                 job["status"] = "completed"
                 job["progress_msg"] = f"분할 파싱 완료 ({p_range_label})"
                 job["backend"] = backend
@@ -174,6 +254,9 @@ class JobManager:
                 return
 
             if mode == "merge_chunk":
+                if cancel_event.is_set():
+                    self._mark_cancelled(job, start_time)
+                    return
                 job["progress_msg"] = "분할 파싱 결과 병합 및 렌더링 중..."
                 total_pages = get_pdf_page_count(pdf_path)
                 merge_res = self.mineru_svc.merge_pdf_parts(
@@ -182,6 +265,9 @@ class JobManager:
                     ocr_mode=method,
                     total_pages=total_pages,
                 )
+                if cancel_event.is_set():
+                    self._mark_cancelled(job, start_time)
+                    return
                 if not merge_res.get("success"):
                     job["status"] = "failed"
                     job["error"] = merge_res.get("error", "Merge failed")
@@ -222,14 +308,21 @@ class JobManager:
                 backend=backend,
                 method=method,
                 formula=formula,
+                cancel_event=cancel_event,
+                on_proc_start=lambda p: self._register_proc(task_id, p),
+                progress_cb=lambda p: self._update_progress(task_id, p),
             )
 
+            if parse_res.get("cancelled") or cancel_event.is_set():
+                self._mark_cancelled(job, start_time)
+                return
             if not parse_res.get("success"):
                 job["status"] = "failed"
                 job["error"] = parse_res.get("error", "MinerU parse failed")
                 job["elapsed_time"] = round(time.time() - start_time, 1)
                 return
 
+            job["progress_pct"] = 100
             job["progress_msg"] = "문서 위계 구조 및 법률 조문 계층 청킹 중..."
 
             content_list = parse_res.get("content_list", [])
@@ -262,9 +355,14 @@ class JobManager:
             job["elapsed_time"] = round(time.time() - start_time, 1)
 
         except Exception as e:
-            job["status"] = "failed"
-            job["error"] = str(e)
-            job["elapsed_time"] = round(time.time() - start_time, 1)
+            if cancel_event.is_set():
+                self._mark_cancelled(job, start_time)
+            else:
+                job["status"] = "failed"
+                job["error"] = str(e)
+                job["elapsed_time"] = round(time.time() - start_time, 1)
+        finally:
+            self._clear_cancel_state(task_id)
 
 
 job_manager = JobManager()

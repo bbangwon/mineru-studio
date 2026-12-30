@@ -172,6 +172,17 @@ export async function getActiveJob(): Promise<import('../types').JobStatusRespon
   }
 }
 
+export async function cancelJob(taskId: string): Promise<{ success: boolean; message?: string }> {
+  const res = await fetch(`/api/etl/jobs/${encodeURIComponent(taskId)}/cancel`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || '작업 중단 요청에 실패했습니다.');
+  }
+  return res.json();
+}
+
 export async function saveEtlResult(data: EtlResult): Promise<import('../types').SaveEtlResponse> {
   const res = await fetch('/api/etl/save', {
     method: 'POST',

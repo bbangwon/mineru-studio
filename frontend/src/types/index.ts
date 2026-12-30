@@ -251,10 +251,12 @@ export interface ParseRequestParams {
 
 export interface JobStatusResponse {
   task_id: string;
-  status: 'pending' | 'running' | 'completed' | 'failed';
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
   mode?: 'full' | 'part' | 'merge_chunk';
   progress_msg?: string;
   elapsed_time?: number;
+  cancel_requested?: boolean;
+  progress_pct?: number | null;
   filename?: string;
   strategy?: string;
   result?: HierarchicalEtlResult & {

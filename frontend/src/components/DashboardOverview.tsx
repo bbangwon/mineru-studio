@@ -27,6 +27,7 @@ import {
   Loader2,
   Archive,
   GitMerge,
+  Square,
 } from 'lucide-react';
 import type { PdfItem, GlobalStats, JobStatusResponse, ParseRequestParams, FolderNode } from '../types';
 import { RunEtlModal } from './RunEtlModal';
@@ -46,6 +47,7 @@ interface DashboardOverviewProps {
   onRunEtl: (params?: string | Partial<ParseRequestParams>, saveAsDefault?: boolean) => Promise<void>;
   isParsing: boolean;
   activeJob: JobStatusResponse | null;
+  onCancelJob?: () => void | Promise<void>;
   onRefreshList: () => Promise<void>;
   onOpenQdrantModal: () => void;
   onOpenBackup?: () => void;
@@ -93,6 +95,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onRunEtl,
   isParsing,
   activeJob,
+  onCancelJob,
   onRefreshList,
   onOpenQdrantModal,
   onOpenBackup,
@@ -708,13 +711,42 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                     <span className="text-slate-500 dark:text-slate-400 font-mono">({activeJob.elapsed_time}s 경과)</span>
                   ) : null}
                 </p>
+                {typeof activeJob?.progress_pct === 'number' && (
+                  <div className="mt-2 flex items-center gap-2 w-full sm:w-80">
+                    <div className="h-1.5 flex-1 rounded-full bg-indigo-200/80 dark:bg-indigo-900/60 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-500"
+                        style={{ width: `${Math.max(0, Math.min(100, activeJob.progress_pct))}%` }}
+                      />
+                    </div>
+                    <span className="text-[10px] font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                      {Math.round(activeJob.progress_pct)}%
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2 self-end sm:self-center">
+            <div className="flex items-center gap-3 self-end sm:self-center">
               <span className="text-xs text-indigo-600 dark:text-indigo-300 font-mono font-semibold animate-pulse">
                 파싱 및 계층 청킹 진행 중...
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void onCancelJob?.();
+                }}
+                disabled={!onCancelJob || Boolean(activeJob?.cancel_requested)}
+                title="실행 중인 백그라운드 작업을 중단합니다"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+              >
+                {activeJob?.cancel_requested ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Square className="w-3.5 h-3.5" />
+                )}
+                <span>{activeJob?.cancel_requested ? '중단 중...' : '작업 중단'}</span>
+              </button>
             </div>
           </div>
         </div>

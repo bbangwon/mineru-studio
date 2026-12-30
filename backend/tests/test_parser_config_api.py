@@ -142,7 +142,7 @@ def test_mineru_service_v4_cli_and_render(tmp_path: Path):
 
     captured_cmds = []
 
-    def fake_run(cmd, **kwargs):
+    def fake_popen(cmd, **kwargs):
         captured_cmds.append(cmd)
         zip_out = Path(cmd[cmd.index("-o") + 1])
         zip_out.parent.mkdir(parents=True, exist_ok=True)
@@ -151,14 +151,34 @@ def test_mineru_service_v4_cli_and_render(tmp_path: Path):
             zf.writestr("middle_json.json", json.dumps(sample_middle_json, ensure_ascii=False))
             zf.writestr("images/sample.png", b"\x89PNG\r\n\x1a\n")
 
+        class _Stdout:
+            def __init__(self, payload: bytes):
+                self._payload = payload
+
+            def read1(self, size):
+                payload, self._payload = self._payload, b""
+                return payload
+
         class _Proc:
+            pid = 999999
             returncode = 0
-            stdout = "Parsed 1 input(s)."
+
+            def __init__(self):
+                self.stdout = _Stdout(b"Parsed 1 input(s).")
+
+            def poll(self):
+                return self.returncode
+
+            def send_signal(self, sig):
+                pass
+
+            def wait(self, timeout=None):
+                return self.returncode
 
         return _Proc()
 
     svc = MineruService()
-    with patch("backend.app.services.mineru_svc.subprocess.run", side_effect=fake_run):
+    with patch("backend.app.services.mineru_svc.subprocess.Popen", side_effect=fake_popen):
         res = svc.parse_pdf(
             pdf_path=pdf_path,
             output_dir=out_dir,

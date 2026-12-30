@@ -19,6 +19,7 @@ import {
   startEtlJob,
   getJobStatus,
   getActiveJob,
+  cancelJob,
   saveEtlResult,
   resetEtlResult,
   startEmbedJob,
@@ -401,6 +402,11 @@ export function App() {
           }
           await fetchPdfs();
           clearInterval(intervalId);
+        } else if (job.status === 'cancelled') {
+          setIsParsing(false);
+          showToast(`작업이 중단되었습니다${job.filename ? ` [${job.filename}]` : ''}.`);
+          await fetchPdfs();
+          clearInterval(intervalId);
         } else if (job.status === 'failed') {
           setIsParsing(false);
           showToast(`❌ 태스크 실패 [${job.filename || ''}]: ${job.error || '파싱 중 오류 발생'}`, true);
@@ -705,6 +711,24 @@ export function App() {
     }
   };
 
+  const handleCancelJob = async () => {
+    if (!activeJob || (activeJob.status !== 'running' && activeJob.status !== 'pending')) {
+      return;
+    }
+    const taskId = activeJob.task_id;
+    try {
+      await cancelJob(taskId);
+      setActiveJob((prev) =>
+        prev && prev.task_id === taskId
+          ? { ...prev, cancel_requested: true, progress_msg: '사용자 요청으로 중단 처리 중...' }
+          : prev
+      );
+      showToast('작업 중단 요청을 보냈습니다. 잠시 후 종료됩니다.');
+    } catch (err: any) {
+      showToast(err.message || '작업 중단 요청에 실패했습니다.', true);
+    }
+  };
+
   // 5. Hierarchy Mutations (Extracted to custom hook)
   const {
     handleUpdateChunk,
@@ -909,6 +933,7 @@ export function App() {
             onRunEtl={handleRunEtl}
             isParsing={isParsing}
             activeJob={activeJob}
+            onCancelJob={handleCancelJob}
             onRefreshList={fetchPdfs}
             onOpenQdrantModal={() => setIsQdrantConfigOpen(true)}
             onOpenBackup={() => setIsBackupModalOpen(true)}

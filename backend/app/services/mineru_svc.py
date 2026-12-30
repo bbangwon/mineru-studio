@@ -1,15 +1,21 @@
+import codecs
 import json
 import logging
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from backend.app.services.mineru_progress import MineruProgressTracker
 
 logger = logging.getLogger(__name__)
 
@@ -330,6 +336,23 @@ class MineruService:
                 logger.warning(f"Could not rename PDF to NFC: {e}")
         return pdf_path
 
+    @staticmethod
+    def _signal_process_group(proc: subprocess.Popen, sig: int) -> None:
+        """start_new_session으로 분리된 MinerU 프로세스 그룹 전체에 시그널을 보냅니다."""
+        if os.name != "nt":
+            try:
+                os.killpg(proc.pid, sig)
+                return
+            except ProcessLookupError:
+                return
+            except OSError:
+                # 세션이 이미 정리된 경우 단일 프로세스 시그널로 폴백합니다.
+                pass
+        try:
+            proc.send_signal(sig)
+        except ProcessLookupError:
+            pass
+
     def _run_mineru_cli(
         self,
         pdf_path: Path,
@@ -338,11 +361,21 @@ class MineruService:
         end_page: Optional[int],
         tier: str,
         ocr_mode: str,
-    ) -> Tuple[Optional[Path], float, Optional[str]]:
-        """MinerU 4.x CLI를 실행해 임시 ZIP 경로, 소요 시간, 오류 메시지를 반환합니다."""
+        cancel_event: Optional[threading.Event] = None,
+        on_proc_start: Optional[Callable[[subprocess.Popen], None]] = None,
+        progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> Tuple[Optional[Path], float, Optional[str], bool]:
+        """MinerU 4.x CLI를 실행해 (임시 ZIP 경로, 소요 시간, 오류 메시지, 취소 여부)를 반환합니다.
+
+        프로세스는 별도 세션(start_new_session)으로 실행되어 백엔드 프로세스 그룹과 분리되며,
+        cancel_event가 설정되면 프로세스 그룹 전체에 SIGTERM(필요 시 SIGKILL)을 보내 중단합니다.
+        progress_cb가 주어지면 stdout의 윈도우/tqdm 로그를 파싱해 진행률 스냅샷을 전달합니다.
+        """
         pages_arg = _format_pages_arg(start_page, end_page)
         tmp_zip_path = output_dir / f".tmp_{uuid.uuid4().hex[:10]}.zip"
         tmp_norm_pdf_path = output_dir / f".tmp_norm_{uuid.uuid4().hex[:10]}.pdf"
+        # MinerU/docvortex가 만드는 임시 렌더 산출물을 실행 단위로 격리해 중단 시 함께 정리합니다.
+        run_tmp_dir = output_dir / f".tmp_run_{uuid.uuid4().hex[:10]}"
         normalized_pdf_path = _normalize_tiny_form_xobject_scales(pdf_path, tmp_norm_pdf_path)
         parse_input_path = normalized_pdf_path if normalized_pdf_path is not None else pdf_path
 
@@ -359,40 +392,133 @@ class MineruService:
 
         logger.info(f"Executing MinerU 4.x command: {' '.join(cmd)}")
         start_time = time.time()
+        stdout_text = ""
+        cancelled = False
+        proc: Optional[subprocess.Popen] = None
 
         try:
-            proc = subprocess.run(
+            if cancel_event is not None and cancel_event.is_set():
+                elapsed_time = round(time.time() - start_time, 2)
+                return None, elapsed_time, "사용자 요청으로 중단되었습니다.", True
+
+            run_tmp_dir.mkdir(parents=True, exist_ok=True)
+            env = os.environ.copy()
+            env["TMPDIR"] = str(run_tmp_dir)
+            # text=True로 열면 read1()을 쓸 수 없으므로 바이너리 스트림을 직접 읽고 점진 디코딩합니다.
+            proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True,
-                check=False,
+                start_new_session=True,
+                env=env,
             )
-            elapsed_time = round(time.time() - start_time, 2)
-            logger.info(f"MinerU execution finished in {elapsed_time}s with exit code {proc.returncode}")
+            if on_proc_start is not None:
+                on_proc_start(proc)
 
-            if proc.returncode != 0:
-                logger.error(f"MinerU error output:\n{proc.stdout}")
+            stdout_chunks: List[str] = []
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+            def _read_stdout() -> None:
+                stream = proc.stdout
+                if stream is None:
+                    return
+                try:
+                    while True:
+                        data = stream.read1(8192)
+                        if not data:
+                            break
+                        text = decoder.decode(data)
+                        if text:
+                            stdout_chunks.append(text)
+                except Exception as exc:  # 로그 판독 실패가 파싱 자체를 중단시키지 않도록 합니다.
+                    logger.warning(f"MinerU output stream read failed: {exc}")
+                finally:
+                    tail = decoder.decode(b"", final=True)
+                    if tail:
+                        stdout_chunks.append(tail)
+
+            reader = threading.Thread(target=_read_stdout, daemon=True)
+            reader.start()
+
+            tracker = MineruProgressTracker(
+                include_page_range=(start_page is None and end_page is None)
+            )
+            consumed = 0
+            last_progress_at = 0.0
+
+            def _pump_progress() -> None:
+                nonlocal consumed
+                if progress_cb is None or consumed >= len(stdout_chunks):
+                    return
+                new_text = "".join(stdout_chunks[consumed:])
+                consumed = len(stdout_chunks)
+                snapshot = tracker.feed(new_text)
+                if snapshot:
+                    progress_cb(snapshot)
+
+            # 0.25초마다 취소 요청과 새 출력을 확인해 실시간 진행률을 갱신합니다.
+            while proc.poll() is None:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    self._signal_process_group(proc, signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        self._signal_process_group(proc, signal.SIGKILL)
+                        proc.wait()
+                    break
+                now = time.monotonic()
+                if now - last_progress_at >= 0.5:
+                    last_progress_at = now
+                    _pump_progress()
+                time.sleep(0.25)
+
+            reader.join(timeout=5.0)
+            _pump_progress()
+            stdout_text = "".join(stdout_chunks)
+            if progress_cb is not None and not cancelled:
+                final_snapshot = tracker.finish()
+                if final_snapshot.get("pct") is not None or final_snapshot.get("msg"):
+                    progress_cb(final_snapshot)
+
+            elapsed_time = round(time.time() - start_time, 2)
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+            logger.info(
+                f"MinerU execution finished in {elapsed_time}s with exit code {proc.returncode} "
+                f"(cancelled={cancelled})"
+            )
+
+            if cancelled:
                 if tmp_zip_path.exists():
                     tmp_zip_path.unlink(missing_ok=True)
-                return None, elapsed_time, (proc.stdout[-1500:] if proc.stdout else "Unknown error")
+                return None, elapsed_time, "사용자 요청으로 중단되었습니다.", True
+
+            if proc.returncode != 0:
+                logger.error(f"MinerU error output:\n{stdout_text}")
+                if tmp_zip_path.exists():
+                    tmp_zip_path.unlink(missing_ok=True)
+                return None, elapsed_time, (stdout_text[-1500:] if stdout_text else "Unknown error"), False
 
             if not tmp_zip_path.exists():
-                return None, elapsed_time, f"MinerU output zip was not generated: {tmp_zip_path}"
+                return None, elapsed_time, f"MinerU output zip was not generated: {tmp_zip_path}", False
 
-            return tmp_zip_path, elapsed_time, None
+            return tmp_zip_path, elapsed_time, None, False
         except Exception as exc:
             elapsed_time = round(time.time() - start_time, 2)
             logger.error(f"MinerU execution failed with exception: {exc}")
+            if proc is not None and proc.poll() is None:
+                self._signal_process_group(proc, signal.SIGKILL)
             if tmp_zip_path.exists():
                 tmp_zip_path.unlink(missing_ok=True)
-            return None, elapsed_time, str(exc)
+            return None, elapsed_time, str(exc), False
         finally:
             if tmp_norm_pdf_path.exists():
                 try:
                     tmp_norm_pdf_path.unlink()
                 except OSError:
                     pass
+            shutil.rmtree(run_tmp_dir, ignore_errors=True)
 
     def _safe_extract_images(self, zip_path: Path, parse_dir: Path) -> None:
         """ZIP 아카이브에서 images/ 하위 파일만 안전하게 추출합니다."""
@@ -420,6 +546,9 @@ class MineruService:
         backend: str = "basic",
         method: str = "auto",
         formula: bool = True,
+        cancel_event: Optional[threading.Event] = None,
+        on_proc_start: Optional[Callable[[subprocess.Popen], None]] = None,
+        progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         pdf_path = self._ensure_nfc_pdf(pdf_path)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -429,14 +558,24 @@ class MineruService:
         if ocr_mode not in {"auto", "txt", "ocr"}:
             ocr_mode = "auto"
 
-        tmp_zip_path, elapsed_time, err = self._run_mineru_cli(
+        tmp_zip_path, elapsed_time, err, cancelled = self._run_mineru_cli(
             pdf_path=pdf_path,
             output_dir=output_dir,
             start_page=start_page,
             end_page=end_page,
             tier=tier,
             ocr_mode=ocr_mode,
+            cancel_event=cancel_event,
+            on_proc_start=on_proc_start,
+            progress_cb=progress_cb,
         )
+        if cancelled:
+            return {
+                "success": False,
+                "cancelled": True,
+                "error": err or "사용자 요청으로 중단되었습니다.",
+                "elapsed_time": elapsed_time,
+            }
         if err or tmp_zip_path is None:
             return {
                 "success": False,
@@ -484,6 +623,9 @@ class MineruService:
         method: str = "auto",
         formula: bool = True,
         total_pages: Optional[int] = None,
+        cancel_event: Optional[threading.Event] = None,
+        on_proc_start: Optional[Callable[[subprocess.Popen], None]] = None,
+        progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         """지정 페이지 구간만 MinerU로 파싱하여 _parts/pages/page_XXXX.json에 분할 저장합니다."""
         pdf_path = self._ensure_nfc_pdf(pdf_path)
@@ -494,14 +636,24 @@ class MineruService:
         if ocr_mode not in {"auto", "txt", "ocr"}:
             ocr_mode = "auto"
 
-        tmp_zip_path, elapsed_time, err = self._run_mineru_cli(
+        tmp_zip_path, elapsed_time, err, cancelled = self._run_mineru_cli(
             pdf_path=pdf_path,
             output_dir=output_dir,
             start_page=start_page,
             end_page=end_page,
             tier=tier,
             ocr_mode=ocr_mode,
+            cancel_event=cancel_event,
+            on_proc_start=on_proc_start,
+            progress_cb=progress_cb,
         )
+        if cancelled:
+            return {
+                "success": False,
+                "cancelled": True,
+                "error": err or "사용자 요청으로 중단되었습니다.",
+                "elapsed_time": elapsed_time,
+            }
         if err or tmp_zip_path is None:
             return {
                 "success": False,
